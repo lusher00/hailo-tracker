@@ -230,26 +230,42 @@ Set `TRACK_ENABLED=false` (or `--no-track`) for plain per-frame detection with n
 
 ### Following
 
-With robot-link running, the tracker can steer the robot toward a target.
-It locks onto the largest (nearest) confirmed track of `FOLLOW_CLASSES` and
-keeps that track ID while it lasts, then turns the box into a normalised drive
-command: `x` from the horizontal offset (positive turns right), `y` from the
-box's linear size against `FOLLOW_TARGET_SIZE` (positive is forward, negative
-backs off when too close), with drive reduced while the target is off centre.
-About 10 commands a second go to robot-linkd's local socket
-(`ROBOT_LINK_SOCKET`), which sends them to the Bone.
+With robot-link running, the tracker can steer the robot toward a target. Set
+it up from the **Follow** card in the web UI (typed values, no sliders) or
+`POST /api/follow`.
 
-The Pi only proposes. balance_bot keeps balancing, applies Pi commands only
-while its Pi-drive gate is open and the SBUS stick is centred, and treats an
-expired command (`FOLLOW_TTL_MS`) as a centred stick. Drive up to something by
-hand, let go of the stick, and the tracker carries on.
+**What it follows.** A ranked class list, default `cat, dog, animal`
+(`animal` = any COCO animal). A higher-ranked class takes over from a lower
+one as soon as it appears -- a cat walking in pulls it off the dog. Within a
+rank it keeps the locked track ID while it lasts; a new lock goes to the
+largest (nearest) box.
 
-Following is off until enabled:
+**What it sends.** `x` from the target's horizontal offset (positive turns
+right), `y` from the box's linear size against the target size (positive is
+forward, negative backs off when too close), with drive reduced while the
+target is off centre. About 10 commands a second go to robot-linkd's local
+socket (`ROBOT_LINK_SOCKET`).
+
+**The Bone.** Once a second the follower asks robot-linkd for its status. The
+Follow card shows the Bone link, the Bone battery, and -- once balance_bot
+reports it -- whether the Bone is actually applying Pi commands. While the
+link is down nothing is sent at all. The Pi only proposes: balance_bot keeps
+balancing, applies Pi commands only while its Pi-drive gate is open and the
+SBUS stick is centred, and treats an expired command (`FOLLOW_TTL_MS`) as a
+centred stick. Drive up to something by hand, let go, and the tracker carries on.
+
+**On the video.** The locked target is ringed, and a gauge at the bottom shows
+the command: steer arrow, drive bar, the numbers, and the state -- `PI
+DRIVING`, `NO BONE`, or `NOT SENDING`.
+
+**Settings persist** in `follow.json` next to the script (device-owned:
+git-ignored and excluded from rsync), except Follow itself, which is always off
+after a restart so the robot never starts chasing on its own.
 
 ```bash
 curl -s -X POST localhost:8080/api/follow -H 'Content-Type: application/json' \
-     -d '{"enabled": true, "classes": ["person"], "max_drive": 0.2}'
-curl -s localhost:8080/api/follow       # target, command, counters, config
+     -d '{"enabled": true, "classes": "cat, dog, animal", "max_drive": 0.2}'
+curl -s localhost:8080/api/follow       # target, command, Bone state, config
 ```
 
 When disabled it sends one explicit stop and then nothing. If detections stop

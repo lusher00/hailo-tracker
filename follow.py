@@ -11,23 +11,39 @@ Conventions (shared with robot-link and balance_bot):
     x  steer, -1..1, positive turns right
     y  drive, -1..1, positive is forward
 
-Target choice: the locked track while it lasts, otherwise the largest
-confirmed track of an allowed class (largest ~ nearest, which is the one you
-just drove up to). Following is off until enabled.
+Target choice follows a ranked class list (default: cat, then dog, then any
+other animal). A higher-ranked class takes over from a lower one the moment it
+appears; within the same rank the locked track is kept while it lasts, and a
+new one is the largest (nearest) box. Following is off until enabled.
+
+Bone awareness: robot-linkd is asked for its status once a second. While it
+has no live session to the Bone, no drive commands are published at all.
 """
 
 import json
 import math
+import os
 import socket
 import threading
 import time
 from dataclasses import asdict, dataclass, fields
 
+# "animal" in the class list matches any of these (the COCO animal classes).
+CLASS_GROUPS = {
+    "animal": frozenset({"bird", "cat", "dog", "horse", "sheep", "cow",
+                         "elephant", "bear", "zebra", "giraffe"}),
+}
+
+# Everything except "enabled" survives a restart: the robot never starts
+# following on its own after a reboot.
+PERSISTED = ("classes", "camera", "target_size", "steer_gain", "drive_gain",
+             "max_steer", "max_drive", "deadband", "ttl_ms", "lost_s")
+
 
 @dataclass
 class FollowConfig:
     enabled: bool = False
-    classes: tuple = ()           # empty = any class
+    classes: tuple = ("cat", "dog", "animal")   # ranked; empty = any class
     camera: int = 0
     target_size: float = 0.10     # box area / frame area to hold station at
     steer_gain: float = 1.0
@@ -39,12 +55,15 @@ class FollowConfig:
     ttl_ms: int = 300
     lost_s: float = 0.5           # no fresh detections for this long = no target
     socket_path: str = "/run/robot-link/pi.sock"
+    state_file: str = ""          # where UI changes are saved ("" = don't)
 
     @classmethod
-    def from_env(cls, env):
+    def from_env(cls, env, default_state_file=""):
         c = cls()
         c.enabled = env("FOLLOW_ENABLED", c.enabled, bool)
-        c.classes = _classes(env("FOLLOW_CLASSES", ""))
+        raw = env("FOLLOW_CLASSES", None)
+        if raw is not None:
+            c.classes = _classes(raw)
         c.camera = env("FOLLOW_CAMERA", c.camera, int)
         c.target_size = env("FOLLOW_TARGET_SIZE", c.target_size, float)
         c.steer_gain = env("FOLLOW_STEER_GAIN", c.steer_gain, float)
@@ -56,8 +75,33 @@ class FollowConfig:
         c.ttl_ms = env("FOLLOW_TTL_MS", c.ttl_ms, int)
         c.lost_s = env("FOLLOW_LOST_S", c.lost_s, float)
         c.socket_path = env("ROBOT_LINK_SOCKET", c.socket_path)
+        c.state_file = env("FOLLOW_STATE_FILE", default_state_file)
+        c.load_saved()
         c.validate()
         return c
+
+    def load_saved(self):
+        """Settings last saved from the UI win over the env file's."""
+        if not self.state_file or not os.path.exists(self.state_file):
+            return
+        try:
+            with open(self.state_file) as fh:
+                saved = json.load(fh)
+        except (OSError, ValueError):
+            return
+        for key in PERSISTED:
+            if key in saved:
+                setattr(self, key, _classes(saved[key]) if key == "classes" else saved[key])
+
+    def save(self):
+        if not self.state_file:
+            return
+        data = {k: (list(v) if k == "classes" else v)
+                for k, v in asdict(self).items() if k in PERSISTED}
+        tmp = self.state_file + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, self.state_file)
 
     def validate(self):
         self.camera = int(self.camera)
@@ -70,6 +114,16 @@ class FollowConfig:
         self.lost_s = min(max(float(self.lost_s), 0.1), 5.0)
         self.steer_gain = float(self.steer_gain)
         self.drive_gain = float(self.drive_gain)
+
+    def rank(self, class_name):
+        """Position of a class in the ranked list (0 = best), None = not followed."""
+        if not self.classes:
+            return 0
+        name = class_name.lower()
+        for i, entry in enumerate(self.classes):
+            if name == entry or name in CLASS_GROUPS.get(entry, ()):
+                return i
+        return None
 
     def public(self):
         d = asdict(self)
@@ -91,6 +145,10 @@ def _deadband(v, band):
     return 0.0 if abs(v) < band else v
 
 
+def _area(box):
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
 def compute_command(box, frame_w, frame_h, cfg):
     """Normalised (x, y) for one target box (pixels, x1 y1 x2 y2)."""
     x1, y1, x2, y2 = box
@@ -98,7 +156,7 @@ def compute_command(box, frame_w, frame_h, cfg):
     err_x = ((x1 + x2) / 2.0) / frame_w * 2.0 - 1.0
     # Apparent size falls off as 1/distance, so compare linear size (sqrt of
     # area): 0 at the target size, +1 when tiny/far, negative when too close.
-    area = max(0.0, (x2 - x1) * (y2 - y1)) / float(frame_w * frame_h)
+    area = max(0.0, _area(box)) / float(frame_w * frame_h)
     err_d = 1.0 - math.sqrt(area / cfg.target_size)
     steer = _clamp(cfg.steer_gain * _deadband(err_x, cfg.deadband), cfg.max_steer)
     drive = _clamp(cfg.drive_gain * _deadband(err_d, cfg.deadband), cfg.max_drive)
@@ -108,9 +166,14 @@ def compute_command(box, frame_w, frame_h, cfg):
 
 
 class LinkClient:
-    """Fire-and-forget line writer to robot-linkd's local socket. Never blocks
-    for long: a slow or partial write drops the connection (keeping the line
-    framing intact) and reconnects are limited to one attempt a second."""
+    """Talks to robot-linkd's local socket.
+
+    Drive commands go over one kept-open connection and are never answered,
+    so a slow or partial write drops the connection (keeping line framing
+    intact) and reconnects are limited to one attempt a second. Status queries
+    use their own short-lived connection so a reply never has to be fished out
+    from between drive commands.
+    """
 
     def __init__(self, path, timeout_s=0.05, retry_s=1.0):
         self.path = path
@@ -144,6 +207,25 @@ class LinkClient:
             self.close()
             return False
 
+    def query_status(self, timeout_s=0.3):
+        """robot-linkd's status dict, or None if it is not there."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(timeout_s)
+        try:
+            s.connect(self.path)
+            s.sendall(b'{"op":"status"}\n')
+            buf = b""
+            while b"\n" not in buf:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            return json.loads(buf.split(b"\n", 1)[0])
+        except (OSError, ValueError):
+            return None
+        finally:
+            s.close()
+
     def close(self):
         if self.sock is not None:
             try:
@@ -153,11 +235,13 @@ class LinkClient:
 
 
 class Follower:
-    def __init__(self, cfg, client=None, clock=time.monotonic, log=print):
+    def __init__(self, cfg, client=None, clock=time.monotonic, log=print,
+                 link_poll_s=1.0):
         self.cfg = cfg
         self.client = client or LinkClient(cfg.socket_path)
         self.clock = clock
         self.log = log
+        self.link_poll_s = link_poll_s
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -167,6 +251,9 @@ class Follower:
         self.updated_at = None      # clock() of the last detection update
         self.sent = 0
         self.dropped = 0
+        self.link = None            # last robot-linkd status, None = no answer
+        self.link_polled_at = None
+        self.sending = False        # were commands going out at the last tick?
         self._was_enabled = False
 
     # -- called from the camera render loop, once per processed frame --------
@@ -174,14 +261,21 @@ class Follower:
         cfg = self.cfg
         if camera != cfg.camera or not cfg.enabled:
             return
-        candidates = [t for t in tracks
-                      if t.confirmed and (not cfg.classes or t.class_name.lower() in cfg.classes)]
+        ranked = [(cfg.rank(t.class_name), t) for t in tracks if t.confirmed]
+        ranked = [(r, t) for r, t in ranked if r is not None]
         with self._lock:
-            chosen = next((t for t in candidates if t.id == self.locked_id), None)
-            if chosen is None and candidates:
-                chosen = max(candidates, key=lambda t: (t.box[2] - t.box[0]) * (t.box[3] - t.box[1]))
-                if chosen.id != self.locked_id:
-                    self.log(f"[follow] locked on {chosen.class_name} #{chosen.id}")
+            chosen = None
+            if ranked:
+                best = min(r for r, _ in ranked)
+                locked = next(((r, t) for r, t in ranked if t.id == self.locked_id), None)
+                if locked and locked[0] <= best:
+                    chosen = locked[1]
+                else:
+                    # Nothing locked, lock lost, or a higher-ranked class
+                    # appeared: take the largest (nearest) of the best rank.
+                    chosen = max((t for r, t in ranked if r == best), key=lambda t: _area(t.box))
+            if chosen is not None and chosen.id != self.locked_id:
+                self.log(f"[follow] locked on {chosen.class_name} #{chosen.id}")
                 self.locked_id = chosen.id
             if chosen is None:
                 self.target = None
@@ -192,6 +286,23 @@ class Follower:
                                "offset": round(err_x, 3), "size": round(area, 4)}
                 self.command = (x, y)
             self.updated_at = self.clock()
+
+    # -- Bone awareness --------------------------------------------------------
+    @property
+    def bone_up(self):
+        return bool(self.link and self.link.get("connected"))
+
+    def poll_link(self, force=False):
+        now = self.clock()
+        if not force and self.link_polled_at is not None and now - self.link_polled_at < self.link_poll_s:
+            return
+        self.link_polled_at = now
+        status = self.client.query_status()
+        with self._lock:
+            was = self.bone_up
+            self.link = status
+            if self.bone_up != was:
+                self.log("[follow] Bone link " + ("up" if self.bone_up else "DOWN - not driving"))
 
     # -- what to send right now ------------------------------------------------
     def current(self):
@@ -211,11 +322,16 @@ class Follower:
             return self.command
 
     def tick(self):
+        self.poll_link()
         cmd = self.current()
-        if cmd is None:
+        if cmd is None or not self.bone_up:
+            # No Bone session: publish nothing. The Bone is not listening, and a
+            # queue of stale commands must not be waiting when it comes back.
+            self.sending = False
             return
         ok = self.client.send({"op": "drive", "x": cmd[0], "y": cmd[1], "ttl_ms": self.cfg.ttl_ms})
         with self._lock:
+            self.sending = ok and self.cfg.enabled
             if ok:
                 self.sent += 1
             else:
@@ -237,16 +353,16 @@ class Follower:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1)
-        if self.cfg.enabled:
+        if self.cfg.enabled and self.bone_up:
             self.client.send({"op": "drive", "x": 0.0, "y": 0.0, "ttl_ms": self.cfg.ttl_ms})
         self.client.close()
 
-    # -- web API -------------------------------------------------------------
+    # -- web API and overlay ---------------------------------------------------
     def apply(self, data):
         """Update config from a dict (POST /api/follow). Returns changed keys."""
         changed = []
         with self._lock:
-            names = {f.name for f in fields(FollowConfig)} - {"socket_path"}
+            names = {f.name for f in fields(FollowConfig)} - {"socket_path", "state_file", "rate_hz"}
             for key, value in (data or {}).items():
                 if key not in names:
                     continue
@@ -258,14 +374,35 @@ class Follower:
                     setattr(self.cfg, key, value)
                     changed.append(key)
             self.cfg.validate()
-            if "classes" in changed or "camera" in changed or "enabled" in changed:
+            if {"classes", "camera", "enabled"} & set(changed):
                 self.locked_id = None
+            if set(changed) & set(PERSISTED):
+                try:
+                    self.cfg.save()
+                except OSError as e:
+                    self.log(f"[follow] could not save settings: {e}")
         return changed
+
+    def overlay(self):
+        """What the video overlay needs, as one consistent snapshot."""
+        with self._lock:
+            return {"enabled": self.cfg.enabled, "camera": self.cfg.camera,
+                    "locked_id": self.locked_id if self.target else None,
+                    "command": self.command if self.target else (0.0, 0.0),
+                    "bone_up": self.bone_up, "sending": self.sending}
 
     def status(self):
         with self._lock:
             age = None if self.updated_at is None else round(self.clock() - self.updated_at, 3)
-            return {"enabled": self.cfg.enabled, "link_connected": self.client.connected,
-                    "target": self.target, "command": {"x": self.command[0], "y": self.command[1]},
+            link = self.link or {}
+            bone = {"link_up": self.bone_up,
+                    "robot_linkd": self.link is not None,
+                    "voltage": link.get("voltage"),
+                    # Filled in once balance_bot reports whether it is applying
+                    # Pi commands (armed, gate open, stick centred).
+                    "control": link.get("bone_control")}
+            return {"enabled": self.cfg.enabled, "sending": self.sending, "bone": bone,
+                    "target": self.target,
+                    "command": {"x": self.command[0], "y": self.command[1]},
                     "detection_age_s": age, "sent": self.sent, "dropped": self.dropped,
                     "config": self.cfg.public()}

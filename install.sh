@@ -185,7 +185,8 @@ if [ ! -f "${CONF_FILE}" ]; then
 
 # ---------- following (drive commands to the Bone via robot-linkd) ----------
 #FOLLOW_ENABLED=false       # also switchable live: POST /api/follow {"enabled":true}
-#FOLLOW_CLASSES=person      # empty = any class
+#FOLLOW_CLASSES=cat,dog,animal  # ranked; animal = any animal; empty = any class
+#FOLLOW_STATE_FILE=         # where UI changes persist (default: follow.json here)
 #FOLLOW_CAMERA=0
 #FOLLOW_TARGET_SIZE=0.10    # box area / frame area to hold station at
 #FOLLOW_STEER_GAIN=1.0

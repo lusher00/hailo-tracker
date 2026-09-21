@@ -1009,6 +1009,43 @@ def apply_effect(frame, effect):
     return frame
 
 
+def draw_follow(frame, info, tracks):
+    """Follow overlay: ring the locked target and show what the Pi is asking
+    the Bone to do -- a steer arrow and a drive bar from the bottom centre,
+    the numbers, and whether they are actually going out."""
+    h, w = frame.shape[:2]
+    target = next((t for t in tracks if t.id == info["locked_id"]), None)
+    if target is not None:
+        x1, y1, x2, y2 = (int(v) for v in target.box)
+        cv2.rectangle(frame, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), (255, 255, 255), 3)
+        cv2.rectangle(frame, (x1 - 4, y1 - 4), (x2 + 4, y2 + 4), (0, 200, 255), 1)
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        cv2.drawMarker(frame, (cx, cy), (0, 200, 255), cv2.MARKER_CROSS, 18, 2)
+
+    x, y = info["command"]
+    base = (w // 2, h - 110)         # gauge sits above the text line
+    span = w // 4
+    if info["sending"]:
+        colour, state = (0, 220, 0), "PI DRIVING"
+    elif not info["bone_up"]:
+        colour, state = (0, 0, 255), "NO BONE"
+    else:
+        colour, state = (0, 200, 255), "NOT SENDING"
+    # Steer: horizontal arrow, length = x. Drive: vertical bar, height = y.
+    tip = (base[0] + int(x * span), base[1])
+    if abs(tip[0] - base[0]) > 2:
+        cv2.arrowedLine(frame, base, tip, colour, 3, tipLength=0.25)
+    bar = int(y * 80)
+    cv2.rectangle(frame, (base[0] - 4, min(base[1], base[1] - bar)),
+                  (base[0] + 4, max(base[1], base[1] - bar)), colour, -1)
+    cv2.circle(frame, base, 5, colour, -1)
+    text = f"{state}  x {x:+.2f}  y {y:+.2f}"
+    (tw, th), _ = cv2.getTextSize(text, FONT, 0.5, 1)
+    tx = max(4, base[0] - tw // 2)
+    cv2.rectangle(frame, (tx - 4, h - 20 + 4), (tx + tw + 4, h - 20 - th - 4), (0, 0, 0), -1)
+    cv2.putText(frame, text, (tx, h - 20), FONT, 0.5, colour, 1, cv2.LINE_AA)
+
+
 def draw_hud(frame, stats, live_count, label=None, detecting=True):
     bits = []
     if label:
@@ -1043,7 +1080,7 @@ HOOK = Webhook(WEBHOOK_URL)
 
 # Target following -> drive commands for the Bone via robot-linkd. Off until
 # enabled (FOLLOW_ENABLED=1 or POST /api/follow); the Bone gates it again.
-FOLLOW = Follower(FollowConfig.from_env(_env), log=log)
+FOLLOW = Follower(FollowConfig.from_env(_env, os.path.join(HERE, "follow.json")), log=log)
 
 
 class _FakeTrack:
@@ -1392,6 +1429,10 @@ class CameraPipeline:
 
             for t in visible:
                 draw_track(frame, t, show_labels, show_ids, show_trails)
+
+            follow = FOLLOW.overlay()
+            if follow["enabled"] and follow["camera"] == self.index and payload is not None:
+                draw_follow(frame, follow, visible)
 
             if show_hud:
                 draw_hud(frame, self.stats, len(visible),

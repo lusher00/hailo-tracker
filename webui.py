@@ -173,6 +173,27 @@ PAGE = """<!DOCTYPE html>
     </div>
 
     <div class="card">
+      <h2>Follow</h2>
+      <div class="live">
+        <div><span class="k">Bone link</span><span id="fLink">–</span></div>
+        <div><span class="k">Bone battery</span><span id="fVolt">–</span></div>
+        <div><span class="k">Bone control</span><span id="fCtl">–</span></div>
+        <div><span class="k">Target</span><span id="fTarget">–</span></div>
+        <div><span class="k">Command</span><span id="fCmd">–</span></div>
+      </div>
+      <label class="row"><span>Follow</span>
+        <input type="checkbox" id="fEnabled"></label>
+      <label class="row"><span>Classes, ranked</span>
+        <input type="text" id="fClasses" placeholder="cat, dog, animal" autocomplete="off"></label>
+      <div id="fFields"></div>
+      <div class="hint">The Pi only proposes. The Bone applies it only while its
+        Pi-drive gate is open and the stick is centred; no commands are sent
+        while the Bone link is down. A higher-ranked class takes over from a
+        lower one. <b>animal</b> = any animal. Settings persist except Follow,
+        which is always off after a restart.</div>
+    </div>
+
+    <div class="card">
       <h2>Detection</h2>
       <label class="row">
         <span>Confidence</span>
@@ -668,6 +689,94 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
+// ---------- follow ----------
+const FOLLOW_FIELDS = [
+  ['target_size', 'Target size (frame)', 0.01],
+  ['steer_gain',  'Steer gain',          0.1],
+  ['drive_gain',  'Drive gain',          0.1],
+  ['max_steer',   'Max steer',           0.05],
+  ['max_drive',   'Max drive',           0.05],
+  ['deadband',    'Deadband',            0.01],
+  ['ttl_ms',      'Command TTL (ms)',    50],
+];
+let followBuilt = false;
+
+function followSet(id, text, colour) {
+  const n = document.getElementById(id);
+  n.textContent = text;
+  n.style.color = colour || '';
+}
+
+function fillFollowConfig(cfg) {
+  const act = document.activeElement;
+  const en = document.getElementById('fEnabled');
+  en.checked = !!cfg.enabled;
+  const cl = document.getElementById('fClasses');
+  if (act !== cl) cl.value = (cfg.classes || []).join(', ');
+  const cam = document.getElementById('fCamera');
+  if (cam && act !== cam) cam.value = cfg.camera;
+  FOLLOW_FIELDS.forEach(([k]) => {
+    const inp = document.getElementById('f_' + k);
+    if (inp && act !== inp) inp.value = cfg[k];
+  });
+}
+
+function buildFollow(cfg) {
+  const box = document.getElementById('fFields');
+  box.innerHTML = '';
+  const cam = selField(box, 'Camera', 'fCamera',
+    CAMERAS.map(c => ({ value: c.index, label: c.name || ('cam' + c.index) })), cfg.camera);
+  cam.addEventListener('change', () => pushFollow({ camera: parseInt(cam.value, 10) }));
+  FOLLOW_FIELDS.forEach(([k, label, step]) => {
+    const inp = numField(box, label, 'f_' + k, cfg[k], step);
+    inp.addEventListener('change', () => {
+      const v = parseFloat(inp.value);
+      if (!isNaN(v)) pushFollow({ [k]: v });
+    });
+  });
+  document.getElementById('fEnabled').addEventListener('change',
+    e => pushFollow({ enabled: e.target.checked }));
+  document.getElementById('fClasses').addEventListener('change',
+    e => pushFollow({ classes: e.target.value }));
+  followBuilt = true;
+}
+
+async function pushFollow(patch) {
+  try {
+    const r = await fetch('/api/follow', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch) });
+    const j = await r.json();
+    fillFollowConfig(j.follow.config);
+    toast(j.changed.length ? 'follow: ' + j.changed.join(', ') : 'follow: no change');
+  } catch (e) { toast('follow update failed'); }
+}
+
+async function pollFollow() {
+  try {
+    const f = await (await fetch('/api/follow')).json();
+    if (!followBuilt) buildFollow(f.config);
+    fillFollowConfig(f.config);
+    const ok = 'var(--accent)', bad = 'var(--warn)';
+    const b = f.bone;
+    if (!b.robot_linkd) followSet('fLink', 'robot-linkd not running', bad);
+    else followSet('fLink', b.link_up ? 'up' : 'down', b.link_up ? ok : bad);
+    followSet('fVolt', b.voltage == null ? '–' : b.voltage.toFixed(2) + ' V');
+    if (b.control == null) followSet('fCtl', 'unknown (needs balance_bot)');
+    else if (typeof b.control === 'object')
+      followSet('fCtl', b.control.applying ? 'obeying Pi' : ('ignoring: ' + (b.control.reason || '?')),
+                b.control.applying ? ok : bad);
+    else followSet('fCtl', String(b.control));
+    const t = f.target;
+    followSet('fTarget', t ? t.class + ' #' + t.id + '  size ' + (t.size * 100).toFixed(1) + '%'
+                           : (f.enabled ? 'searching…' : 'off'));
+    if (!f.enabled) followSet('fCmd', 'off');
+    else if (f.sending) followSet('fCmd', 'x ' + f.command.x.toFixed(2) + '  y ' + f.command.y.toFixed(2), ok);
+    else followSet('fCmd', b.link_up ? 'not sending' : 'held: no Bone', bad);
+  } catch (e) { /* the video matters more than this card */ }
+  setTimeout(pollFollow, 1000);
+}
+
 // ---------- init ----------
 (async () => {
   try {
@@ -686,6 +795,7 @@ async function poll() {
   renderCamRows();
   renderChips();
   poll();
+  pollFollow();
 })();
 </script>
 </body>

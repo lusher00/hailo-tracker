@@ -33,8 +33,12 @@ def box_at(cx, size_frac, w=W, h=H):
 
 class FakeClient:
     connected = True
-    def __init__(self): self.sent = []
+    def __init__(self, bone=True):
+        self.sent = []
+        self.bone = bone
     def send(self, obj): self.sent.append(obj); return True
+    def query_status(self):
+        return None if self.bone is None else {"ok": True, "connected": self.bone, "voltage": 11.7}
     def close(self): pass
 
 
@@ -76,6 +80,7 @@ class FollowerTest(unittest.TestCase):
     def setUp(self):
         self.clock = Clock(); self.client = FakeClient()
         self.f = Follower(cfg(classes=("cat",)), client=self.client, clock=self.clock, log=lambda m: None)
+        self.f.poll_link(force=True)
 
     def test_locks_largest_then_keeps_lock(self):
         big, small = T(1, box_at(0.3, 0.05)), T(2, box_at(0.7, 0.01))
@@ -100,6 +105,51 @@ class FollowerTest(unittest.TestCase):
         self.assertNotEqual(self.f.current(), (0.0, 0.0))
         self.clock.t += 1.0                         # camera stalled
         self.assertEqual(self.f.current(), (0.0, 0.0))
+
+    def test_rank_cat_then_dog_then_animal(self):
+        f = Follower(cfg(), client=self.client, clock=self.clock, log=lambda m: None)
+        self.assertEqual(f.cfg.classes, ("cat", "dog", "animal"))
+        horse, dog = T(1, box_at(0.5, 0.30), cls="horse"), T(2, box_at(0.5, 0.02), cls="dog")
+        f.update(0, [horse], W, H)
+        self.assertEqual(f.locked_id, 1, "any animal when there is no cat or dog")
+        f.update(0, [horse, dog], W, H)
+        self.assertEqual(f.locked_id, 2, "a dog takes over from another animal, even a bigger one")
+        f.update(0, [horse, dog, T(3, box_at(0.5, 0.01), cls="cat")], W, H)
+        self.assertEqual(f.locked_id, 3, "a cat takes over from the dog")
+        f.update(0, [horse, dog, T(3, box_at(0.5, 0.01), cls="cat"),
+                     T(4, box_at(0.5, 0.20), cls="cat")], W, H)
+        self.assertEqual(f.locked_id, 3, "same rank: keep the locked cat")
+        f.update(0, [T(5, box_at(0.5, 0.2), cls="person")], W, H)
+        self.assertIsNone(f.target, "people are not in the list")
+
+    def test_no_bone_no_commands(self):
+        self.client.bone = False
+        self.clock.t += 2                           # next link poll is due
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        self.f.tick()
+        self.assertEqual(self.client.sent, [])
+        self.assertFalse(self.f.status()["bone"]["link_up"])
+        self.client.bone = None                     # robot-linkd not running
+        self.clock.t += 2; self.f.tick()
+        self.assertEqual(self.client.sent, [])
+        self.assertFalse(self.f.status()["bone"]["robot_linkd"])
+        self.client.bone = True
+        self.clock.t += 2; self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H); self.f.tick()
+        self.assertEqual(len(self.client.sent), 1)
+        self.assertTrue(self.f.status()["sending"])
+
+    def test_settings_persist_except_enabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "follow.json")
+            c = cfg(); c.state_file = path
+            f = Follower(c, client=FakeClient(), clock=self.clock, log=lambda m: None)
+            f.apply({"classes": "dog, cat", "max_drive": 0.15, "enabled": True})
+            def fake_env(name, default, cast=str):
+                return default
+            again = FollowConfig.from_env(fake_env, path)
+            self.assertEqual(again.classes, ("dog", "cat"))
+            self.assertEqual(again.max_drive, 0.15)
+            self.assertFalse(again.enabled, "never starts following on its own")
 
     def test_disable_sends_one_stop_then_nothing(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)

@@ -12,6 +12,8 @@ logs/
 # Device-owned, and excluded from rsync so a deploy never overwrites them:
 # the Pi's tuned settings, the event database, and captured frames.
 hailo-tracker.env
+follow.json
+follow.json.tmp
 events.db
 events.db-wal
 events.db-shm

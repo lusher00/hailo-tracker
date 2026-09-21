@@ -132,25 +132,36 @@ def main():
     link_srv.listen(4)
     drive_cmds = []
 
-    def _link_serve():
-        while True:
-            try:
-                conn, _ = link_srv.accept()
-            except OSError:
-                return
-            buf = b""
+    def _link_conn(conn):
+        buf = b""
+        try:
             while True:
-                try:
-                    chunk = conn.recv(4096)
-                except OSError:
-                    break
+                chunk = conn.recv(4096)
                 if not chunk:
                     break
                 buf += chunk
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
-                    drive_cmds.append(json.loads(line))
+                    msg = json.loads(line)
+                    if msg.get("op") == "status":
+                        # Answer like robot-linkd with a live Bone session.
+                        conn.sendall(b'{"ok":true,"connected":true,"voltage":11.8,"drive":null}\n')
+                    else:
+                        drive_cmds.append(msg)
+        except OSError:
+            pass
+        finally:
             conn.close()
+
+    def _link_serve():
+        # One thread per connection, like robot-linkd: the follower keeps its
+        # drive connection open and queries status on a second one.
+        while True:
+            try:
+                conn, _ = link_srv.accept()
+            except OSError:
+                return
+            _threading.Thread(target=_link_conn, args=(conn,), daemon=True).start()
     _threading.Thread(target=_link_serve, daemon=True).start()
 
     env = dict(os.environ)
@@ -175,6 +186,7 @@ def main():
         "FOLLOW_CLASSES": "person",
         "FOLLOW_CAMERA": "0",
         "ROBOT_LINK_SOCKET": link_path,
+        "FOLLOW_STATE_FILE": os.path.join(workdir, "follow.json"),
     })
 
     # Seed the event database with the pre-multi-camera schema and a row.
@@ -365,6 +377,10 @@ def main():
         check("GET /api/follow", status == 200)
         tgt = follow.get("target") or {}
         check("follower locked on the person", tgt.get("class") == "person", str(tgt))
+        bone = follow.get("bone") or {}
+        check("follower sees the Bone link and voltage",
+              bone.get("link_up") is True and bone.get("voltage") == 11.8, str(bone))
+        check("follower reports it is driving", follow.get("sending") is True, str(follow.get("sending")))
         live = [c for c in drive_cmds if c.get("op") == "drive" and (c["x"] or c["y"])]
         check("drive commands reach the robot-link socket", len(live) > 3,
               f"{len(drive_cmds)} received")

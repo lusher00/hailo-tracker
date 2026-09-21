@@ -59,6 +59,9 @@ alias httracks="curl -s $HT_URL/tracks"      #: current track list
 alias htevents="curl -s $HT_URL/events"      #: recent event log rows
 alias hthealth="curl -s $HT_URL/healthz"     #: liveness check
 alias htmetrics="curl -s $HT_URL/metrics"    #: prometheus metrics
+alias htfollow="curl -s $HT_URL/api/follow; echo"   #: follow target, command, counters
+alias htfon="curl -s -X POST -H 'Content-Type: application/json' -d '{\"enabled\":true}' $HT_URL/api/follow >/dev/null && echo follow on"    #: start following (the Bone still gates it)
+alias htfoff="curl -s -X POST -H 'Content-Type: application/json' -d '{\"enabled\":false}' $HT_URL/api/follow >/dev/null && echo follow off" #: stop following (sends one stop)
 alias htshot="curl -s -o /tmp/snapshot.jpg $HT_URL/snapshot && echo /tmp/snapshot.jpg"  #: grab a snapshot
 
 #:: Hailo Tracker tools
@@ -68,3 +71,33 @@ alias htsetup="$HT_DIR/install.sh"                 #: (re)install the service an
 alias htkeys="python3 $HT_DIR/tools/install_keybindings.py"  #: install the vscode keybindings
 alias htdb="sqlite3 $HT_DIR/events.db"             #: open the event database
 alias htsnaps="ls -lt $HT_DIR/snapshots 2>/dev/null | head -20"  #: newest snapshots
+
+#:: Robot Link (Bone link)
+# robot-linkd lives in ~/robot-link (rsynced from the Mac), not in this repo;
+# its aliases are here so they sit in the same menu. The Bone has the same
+# names for its side. /run/robot-link/pi.sock is open to local users: no sudo.
+RL_CTL='robot-linkctl --socket /run/robot-link/pi.sock'
+alias rl='cd ~/robot-link'                            #: cd to robot-link
+alias links='systemctl status -n 0 --no-pager robot-linkd'      #: status the Bone link
+alias slink='sudo systemctl stop robot-linkd'         #: stop the Bone link
+alias rlink='sudo systemctl restart robot-linkd'      #: restart the Bone link
+alias linklog='journalctl -u robot-linkd -f'          #: follow the Bone link
+alias lstat="$RL_CTL status"                          #: link up?, Bone voltage, last drive command sent
+alias linkjson='cat /run/robot-link/status.json; echo'  #: the status file the OLED reads
+alias ldrive="$RL_CTL drive"                          #: send a drive command:  ldrive X Y --for S
+alias lzero="$RL_CTL drive 0 0 --for 1"               #: send zeros for 1 s (safe link check)
+linkfg() {                                            #: run the link in the foreground (-v); service restarts after
+    # Subshell with an INT *handler* (not ignore, which the daemon would
+    # inherit): Ctrl-C stops the daemon, then the restart still runs.
+    (
+        trap 'true' INT
+        sudo systemctl stop robot-linkd || exit
+        sudo bash -c 'set -a; [ -f /etc/default/robot-link ] && . /etc/default/robot-link; set +a; exec /usr/local/bin/robot-linkd -v'
+        sudo systemctl start robot-linkd && echo "robot-linkd restarted"
+    )
+}
+linkenv() {                                           #: edit /etc/default/robot-link, then restart
+    sudoedit /etc/default/robot-link &&
+        sudo systemctl restart robot-linkd &&
+        systemctl status -n 0 --no-pager robot-linkd
+}
