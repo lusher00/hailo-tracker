@@ -48,7 +48,8 @@ class Clock:
 
 
 def cfg(**kw):
-    c = FollowConfig(enabled=True, deadband=0.0, max_steer=1.0, max_drive=1.0)
+    c = FollowConfig(enabled=True, deadband=0.0, max_steer=1.0, max_drive=1.0,
+                     announce=False, lock_hold_s=0.0)
     for k, v in kw.items():
         setattr(c, k, v)
     c.validate()
@@ -93,12 +94,41 @@ class FollowerTest(unittest.TestCase):
         self.f.update(0, [T(2, box_at(0.7, 0.20))], W, H)
         self.assertEqual(self.f.locked_id, 2)
 
+    def test_two_cats_continuity_and_hold(self):
+        # Two cats; the tracker renumbers the locked one. The replacement is
+        # the track nearest to where it was, not the larger box across the frame.
+        self.f.cfg.lock_hold_s = 1.5
+        self.f.update(0, [T(1, box_at(0.3, 0.05)), T(2, box_at(0.8, 0.04))], W, H)
+        self.assertEqual(self.f.locked_id, 1)
+        self.f.update(0, [T(3, box_at(0.32, 0.05)), T(2, box_at(0.8, 0.10))], W, H)
+        self.assertEqual(self.f.locked_id, 3)
+        # Same rank, locked track still present, too soon: no switch even if lost
+        # and found elsewhere would argue otherwise.
+        self.clock.t += 0.5
+        self.f.update(0, [T(3, box_at(0.34, 0.05)), T(2, box_at(0.8, 0.30))], W, H)
+        self.assertEqual(self.f.locked_id, 3)
+        # Locked track gone and nothing nearby for longer than lost_s: largest wins.
+        self.clock.t += 2.0
+        self.f.update(0, [T(2, box_at(0.8, 0.30)), T(4, box_at(0.1, 0.02))], W, H)
+        self.assertEqual(self.f.locked_id, 2)
+
     def test_ignores_other_classes_unconfirmed_and_other_cameras(self):
         self.f.update(0, [T(1, box_at(0.5, 0.05), cls="person"),
                           T(2, box_at(0.5, 0.05), confirmed=False)], W, H)
         self.assertIsNone(self.f.target)
         self.f.update(1, [T(3, box_at(0.5, 0.05))], W, H)
         self.assertIsNone(self.f.target)
+
+    def test_rear_camera_negates_both_axes(self):
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)   # far, right of frame
+        x, y = self.f.current()
+        self.assertGreater(x, 0); self.assertGreater(y, 0)
+        self.f.apply({"rear_cameras": "0"})
+        self.clock.t += 0.1
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        rx, ry = self.f.current()
+        self.assertAlmostEqual(rx, -x); self.assertAlmostEqual(ry, -y)
+        self.assertEqual(self.f.cfg.rear_cameras, (0,))
 
     def test_stale_detections_hold_still(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
@@ -138,7 +168,7 @@ class FollowerTest(unittest.TestCase):
         self.assertEqual(len(self.client.sent), 1)
         self.assertTrue(self.f.status()["sending"])
 
-    def test_settings_persist_except_enabled(self):
+    def test_settings_persist_including_enabled(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "follow.json")
             c = cfg(); c.state_file = path
@@ -149,7 +179,19 @@ class FollowerTest(unittest.TestCase):
             again = FollowConfig.from_env(fake_env, path)
             self.assertEqual(again.classes, ("dog", "cat"))
             self.assertEqual(again.max_drive, 0.15)
-            self.assertFalse(again.enabled, "never starts following on its own")
+            self.assertTrue(again.enabled, "the Follow checkbox survives a restart")
+
+    def test_says_why_there_is_no_target(self):
+        f = self.f                                   # follows cat on cam0
+        self.assertIn("no detections from cam0", f.status()["why"])
+        f.update(1, [T(1, box_at(0.5, 0.05))], W, H)  # a cat, but on cam1
+        self.assertIn("cam1 sees one", f.status()["why"])
+        f.update(0, [T(2, box_at(0.5, 0.05), confirmed=False)], W, H)
+        self.assertIn("none confirmed", f.status()["why"])
+        f.update(0, [T(3, box_at(0.5, 0.05), cls="person")], W, H)
+        self.assertIn("sees person; none in cat", f.status()["why"])
+        f.update(0, [T(4, box_at(0.5, 0.05))], W, H)
+        self.assertIsNone(f.status()["why"])
 
     def test_disable_sends_one_stop_then_nothing(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)

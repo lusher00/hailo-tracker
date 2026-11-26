@@ -11,8 +11,19 @@ rpicam-vid --list-cameras          # should list your camera(s)
 
 ## Quick install
 
+Get the tree onto the Pi from the Mac (git stays on the Mac): the VS Code task
+**pi: sync** (⌃⌘S), or
+
 ```bash
-cd hailo-tracker
+rsync -av --exclude .git --exclude __pycache__ --exclude hailo-tracker.env \
+      --exclude follow.json --exclude 'events.db*' --exclude snapshots --exclude '*.hef' \
+      ~/hailo-tracker/ pi5-0:hailo-tracker/
+```
+
+then on the Pi:
+
+```bash
+cd ~/hailo-tracker
 ./download_model.sh
 ./install.sh
 ```
@@ -93,13 +104,15 @@ sudo systemctl restart hailo-tracker
 
 Confidence, the class filter and the display toggles are also adjustable live in the web UI — handy for finding the right threshold. Those changes don't survive a restart; put anything permanent in the env file.
 
+Follow settings are the exception: changes made in the Follow card are saved to `follow.json` and win over the env file's `FOLLOW_*` lines (Follow itself always starts off). Following needs robot-link's `robot-linkd` running on the Pi; see the README's *Following* section.
+
 ## Uninstall
 
 ```bash
 ./uninstall.sh
 ```
 
-Removes the service. Deliberately keeps the udev rule (other Hailo apps may want it), your `hailo-tracker.env`, `events.db`, and `snapshots/`.
+Removes the service. Deliberately keeps the udev rule (other Hailo apps may want it), your `hailo-tracker.env`, `follow.json`, `events.db`, and `snapshots/`.
 
 ## Troubleshooting
 
@@ -241,4 +254,4 @@ pip install flask opencv-python numpy
 ./tests/run_tests.sh
 ```
 
-Fakes two cameras and the NPU, runs everything else for real — including camera enumeration, per-camera config, and switching detection on and off at runtime.
+Fakes two cameras, the NPU and robot-linkd's socket, runs everything else for real — including camera enumeration, per-camera config, switching detection on and off at runtime, and the follow path. It is safe to run on the Pi too: the fake camera tool shadows `rpicam-vid`, `rpicam-hello` and `libcamera-hello`, so the real cameras are never touched (the Pi's own IMX477-on-port-0 layout once made five camera checks fail when only `rpicam-vid` was shimmed).

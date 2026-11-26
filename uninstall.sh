@@ -8,6 +8,9 @@ echo "Uninstalling ${SERVICE_NAME}..."
 sudo systemctl stop ${SERVICE_NAME} 2>/dev/null || true
 sudo systemctl disable ${SERVICE_NAME} 2>/dev/null || true
 sudo rm -f /etc/systemd/system/${SERVICE_NAME}.service
+# The dashboard's service control goes with it: leaving a passwordless sudo
+# rule behind for an app that is no longer installed is not a kindness.
+sudo rm -f /etc/sudoers.d/hailo-tracker-services
 sudo systemctl daemon-reload
 
 echo ""

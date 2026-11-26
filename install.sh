@@ -227,6 +227,35 @@ StandardError=journal
 WantedBy=multi-user.target
 SERVICE
 
+# ------------------------------------------------------------
+# Service control from the dashboard
+# ------------------------------------------------------------
+# The bot dashboard's Pi box starts, stops and restarts these three units
+# through /api/services. The tracker runs as an ordinary user, so that needs
+# sudo without a password — but only for these verbs on these units, and the
+# endpoint checks the same allowlist before building a command. Nothing here
+# grants a general sudo right, and sshd is deliberately absent: it is shown in
+# the box and not controllable, because stopping it strands the board.
+echo "Installing sudoers rule for service control..."
+sudo tee /etc/sudoers.d/hailo-tracker-services > /dev/null << SUDO
+${RUN_USER} ALL=(root) NOPASSWD: /usr/bin/systemctl start hailo-tracker, \
+    /usr/bin/systemctl stop hailo-tracker, \
+    /usr/bin/systemctl restart hailo-tracker, \
+    /usr/bin/systemctl start robot-linkd, \
+    /usr/bin/systemctl stop robot-linkd, \
+    /usr/bin/systemctl restart robot-linkd, \
+    /usr/bin/systemctl start lidar, \
+    /usr/bin/systemctl stop lidar, \
+    /usr/bin/systemctl restart lidar
+SUDO
+sudo chmod 440 /etc/sudoers.d/hailo-tracker-services
+# A malformed sudoers file locks sudo out entirely, so check it and remove it
+# rather than leave a broken one behind.
+if ! sudo visudo -cf /etc/sudoers.d/hailo-tracker-services >/dev/null; then
+    echo "  sudoers rule failed validation — removing it"
+    sudo rm -f /etc/sudoers.d/hailo-tracker-services
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl enable ${SERVICE_NAME}
 sudo systemctl restart ${SERVICE_NAME}

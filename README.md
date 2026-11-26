@@ -35,7 +35,7 @@ Labels every object it sees — all 80 COCO classes, each with its own colour, a
 **Interface**
 
 - Live MJPEG stream, no app required
-- Control panel: confidence slider, class picker, display toggles — all applied live
+- Control panel: typed confidence value, class picker, display toggles — all applied live (no sliders anywhere)
 - One encode shared by every connected client, so a second browser tab costs nothing
 - `/snapshot`, `/stats`, `/tracks`, `/events`, `/metrics`, `/healthz`
 
@@ -65,7 +65,37 @@ cd hailo-tracker
 
 Open `http://<pi-ip>:8080`.
 
+On the robot, git stays on the Mac and the Pi gets an rsynced copy instead of a
+clone -- see *Developing from the Mac* below.
+
 If HailoRT isn't installed yet, work through [SETUP.md](SETUP.md) first — about 90 minutes on a fresh system, mostly compile time.
+
+## Developing from the Mac
+
+Git lives on the Mac; the Pi (`pi5-0` in `~/.ssh/config`) gets an rsynced copy
+in `~/hailo-tracker`. Open `hailo-tracker.code-workspace` in VS Code and install
+the shortcuts once with `./tools/install_keybindings.py --apply` (dry run
+without `--apply`). The main ones, all ⌃⌘ (balance_bot uses ⌃⌥, robot-link ⌃⌥⌘):
+
+| Chord | Task |
+| --- | --- |
+| ⌃⌘B | sync and restart the service |
+| ⌃⌘S | sync only, service untouched |
+| ⌃⌘⇧B | clean sync (drop stale bytecode on the Pi) and restart |
+| ⌃⌘R | terminal: stop the service and run in the foreground |
+| ⌃⌘G / ⌃⌘J | terminal: shell on the Pi / follow the journal |
+| ⌃⌘I / ⌃⌘X | restart / stop the service |
+| ⌃⌘⇧U | status: unit plus `/stats` |
+| ⌃⌘T / ⌃⌘⇧T | tests on the Mac / on the Pi |
+| ⌃⌘W | open the web UI |
+
+The rsync never touches the Pi's own files: `hailo-tracker.env`, `follow.json`,
+`cameras.json`, `events.db*`, `snapshots/`, `*.hef`.
+
+Shell aliases on the Pi (`config/tracker_aliases.sh`, listed by `bhelp`) cover
+the service (`hts`/`sht`/`rht`, `htlog`, `htenv`), the endpoints (`htstats`,
+`httracks`, `htfollow`, `htfon`/`htfoff`) and robot-link (`links`, `lstat`,
+`ldrive`, `lzero`, `linkfg`; see robot-link's README).
 
 ## Running by hand
 
@@ -142,7 +172,7 @@ SNAPSHOT_ON_DETECT=true
 WEBHOOK_URL=http://homeassistant.local:8123/api/webhook/hailo
 ```
 
-The file installed by `install.sh` lists every available setting with comments. Confidence, the class filter, the display toggles and every per-camera setting can also be changed live from the web UI — those changes apply instantly but reset to the file's values on restart. This file is the only thing that survives one.
+The file installed by `install.sh` lists every available setting with comments. Confidence, the class filter, the display toggles and every per-camera setting can also be changed live from the web UI. Confidence, class filter and display toggles reset to the file's values on restart. Per-camera settings (resolution, framerate, exposure, flips, effect, detect on/off) are saved to `cameras.json` next to the script whenever they are changed from the UI, and are reapplied on the next start on top of the env file's values; delete `cameras.json` to go back to the env values.
 
 ### Multiple cameras
 
@@ -177,6 +207,22 @@ curl -X POST http://<pi-ip>:8080/api/config \
 ```
 
 The class filter, confidence threshold and display toggles are global — one NPU, one set of rules. What is per camera: capture settings, track IDs, stats, and whether inference runs at all. Track IDs restart at 1 for each camera, so an event is identified by the `(camera, track_id)` pair; the event log, the CSV export and the webhook payload all carry the camera index.
+
+### NPU sharing
+
+With more than one camera detecting, one NPU thread decides which camera's newest frame to run next (`scheduler.py`):
+
+- **Scan** — nothing detected: the detecting cameras get equal shares, 50/50 with two.
+- **Focus** — a camera holds a confirmed track of a class in the Follow ranking (`FOLLOW_CLASSES`, default cat, dog, animal): that camera gets `NPU_FOCUS_SHARE` (default `0.8`) and the others split the remainder, so they are still being scanned. The best-ranked class wins across cameras; between equal ranks the camera already in focus keeps it, then the larger box. An empty Follow class list makes any confirmed track a hit; a class outside a non-empty list never is.
+- Focus lasts as long as the track does, including the inferences it coasts through after its last detection, then drops back to scan.
+
+The split only matters when the NPU is the bottleneck. A camera with no new frame waiting never holds the NPU up — the other camera is served instead — and a camera that sat out is not owed a burst afterwards. `CAMN_INFER_EVERY_N` still applies on top: a camera is not eligible until that many new frames have arrived since its last inference.
+
+```bash
+NPU_FOCUS_SHARE=0.8     # focus camera's share once a ranked target is seen (0..1)
+```
+
+`/stats` carries an `npu` block (`mode`, `focus_camera`, `target`, `shares`, `served`) and a per-camera `detect_fps`; the HUD marks the focus camera with `[focus]` and shows `det/s`. Focus is independent of which camera Follow drives from: Follow still steers from `FOLLOW_CAMERA`.
 
 If a sensor has no focus actuator (IMX477, IMX219, OV5647) the autofocus flags are dropped automatically rather than handed to `rpicam-vid`, which would otherwise refuse to start and show up as a camera that restarts forever.
 
@@ -246,30 +292,116 @@ forward, negative backs off when too close), with drive reduced while the
 target is off centre. About 10 commands a second go to robot-linkd's local
 socket (`ROBOT_LINK_SOCKET`).
 
-**The Bone.** Once a second the follower asks robot-linkd for its status. The
-Follow card shows the Bone link, the Bone battery, and -- once balance_bot
-reports it -- whether the Bone is actually applying Pi commands. While the
-link is down nothing is sent at all. The Pi only proposes: balance_bot keeps
-balancing, applies Pi commands only while its Pi-drive gate is open and the
-SBUS stick is centred, and treats an expired command (`FOLLOW_TTL_MS`) as a
-centred stick. Drive up to something by hand, let go, and the tracker carries on.
+**Which camera.** The Follow card's Camera dropdown lists each camera with its
+sensor (`cam0 imx477`, `cam1 imx708`). Picking one -- or turning Follow on --
+switches detection on for that camera if it was stream-only. It does not turn
+detection off anywhere else.
+
+**The Bone.** Once a second the follower asks robot-linkd for its status. While
+the link is down nothing is sent at all. The Follow card shows:
+
+| Line | Shows |
+| --- | --- |
+| Bone link | `up`, `down`, or `robot-linkd not running` |
+| Bone battery | the Bone's pack voltage, forwarded by robot-link |
+| Bone control | balance_bot's own verdict: `obeying Pi`, `gate open, waiting for commands`, `stick has control`, `gate closed (dashboard Pi Drive)`, `disarmed`, `balance_bot not running`; `unknown` if the Bone has not said so in 3 s |
+| Target | the locked track, or `searching:` and why -- no detections from that camera, none confirmed yet, or what it sees that is not in the class list |
+| Command | the `x`/`y` being sent, or why nothing is |
+
+The Pi only proposes: balance_bot keeps balancing, applies Pi commands only
+while armed with its dashboard **Pi Drive** gate on and the SBUS stick centred
+(the transmitter is not needed), shuts the gate on disarm and e-stop, and
+treats an expired command (`FOLLOW_TTL_MS`) as a centred stick. Drive up to
+something by hand, let go, and the tracker carries on.
 
 **On the video.** The locked target is ringed, and a gauge at the bottom shows
 the command: steer arrow, drive bar, the numbers, and the state -- `PI
 DRIVING`, `NO BONE`, or `NOT SENDING`.
 
 **Settings persist** in `follow.json` next to the script (device-owned:
-git-ignored and excluded from rsync), except Follow itself, which is always off
-after a restart so the robot never starts chasing on its own.
+git-ignored and excluded from rsync, so a deploy with `--delete` cannot wipe
+it), Follow on/off and Announce included. A restart with Follow on does not
+move the robot by itself: the Bone only applies Pi drive when armed, with the
+Pi-drive gate open and the stick centred. Saved values win over the env file's
+`FOLLOW_*` settings.
 
 ```bash
 curl -s -X POST localhost:8080/api/follow -H 'Content-Type: application/json' \
      -d '{"enabled": true, "classes": "cat, dog, animal", "max_drive": 0.2}'
-curl -s localhost:8080/api/follow       # target, command, Bone state, config
+curl -s localhost:8080/api/follow       # target, why, command, Bone state, config
 ```
+
+On the Pi the aliases `htfollow`, `htfon` and `htfoff` do the same.
 
 When disabled it sends one explicit stop and then nothing. If detections stop
 arriving for `lost_s` it sends zeros (hold still) until they return.
+
+### Lidar
+
+The **Lidar** card shows the scan from the LDS-006 on this Pi: a polar plot,
+the nearest return straight ahead, and the health numbers that say whether the
+scanner is actually spinning (revolutions a second, packets a second, checksum
+errors, how many of the 360 bins are fresh). Range is a typed field in mm, and
+the two buttons spin the motor up and down.
+
+It does **not** read the serial port — the `lds006-lidar-utils` repo's
+`lidar_server.py`
+does, as its own service on port 8081, and this card polls that daemon. So
+they restart independently, and the card says "daemon not reachable on :8081"
+if it is not running rather than taking the tracker down with it. The lidar is
+display-only for now: nothing here changes what the follower sends.
+
+#### Lidar on the camera picture
+
+Each camera has a `lidar_overlay` checkbox in the Lidar card. Ticked, the
+tracker itself fetches the scan from the daemon (`LIDAR_URL`, default
+`http://127.0.0.1:8081/scan`) and draws every return that falls inside that
+camera's view into the picture: red near, blue at `lidar_max_mm`, the nearest
+one in view labelled in metres. It is drawn into the frame before encoding, so
+it is in the stream, full screen and snapshots, and it sits under the
+detection boxes. The daemon is polled (`LIDAR_POLL_HZ`, 5) only while some
+camera has the overlay on; with none on, the tracker makes no lidar requests.
+
+The scan is a horizontal plane; a pinhole model puts each return on the image
+from where the scanner sits relative to the camera. Those are per-camera keys,
+typed into the camera's block under Cameras, applied on the next frame (no
+capture restart), and saved in `cameras.json` with the rest:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `lidar_overlay` | off | draw the scan on this camera |
+| `hfov` | 66 | horizontal field of view of the streamed frame, degrees. 66 is the standard IMX708 module; the IMX477 depends on its lens, and a cropped sensor mode narrows it |
+| `lidar_yaw` | 0 (cam0), 180 (others) | scan angle that lies along this camera's axis. Rear camera = 180 |
+| `lidar_fwd_mm` | 0 | scanner centre ahead of the lens |
+| `lidar_right_mm` | 0 | scanner centre right of the lens |
+| `lidar_up_mm` | 0 | scan plane above the lens (negative = below) |
+| `cam_tilt` | 0 | camera pitched down relative to the scan plane, degrees |
+
+Global: `lidar_src` — `dist_med` (median of the last few revolutions; steady,
+about half a second behind a moving object) or `dist` (the newest revolution,
+raw) — and `lidar_max_mm`, returns farther than this are not drawn. Env
+defaults `LIDAR_SRC`, `LIDAR_MAX_MM`; per-camera env `CAM_LIDAR_YAW`,
+`CAM1_HFOV`, ... as for any other camera key.
+
+Scan angles are the daemon's, after `LIDAR_ANGLE_OFFSET`/`LIDAR_ANGLE_FLIP`:
+0 = forward, increasing clockwise seen from above — the same as the polar
+plot. Get the polar plot right first; the overlay inherits it.
+
+Setting it up, one key at a time:
+
+1. `lidar_yaw` — a narrow upright object (a table leg, a box edge) dead ahead
+   of the camera. Adjust until its dots sit on it left-to-right at the centre.
+2. `hfov` — move the object near the left or right edge of the picture. Dots
+   outside the object toward the edge: `hfov` too small; inside: too large.
+3. `lidar_up_mm` / `cam_tilt` — measure `lidar_up_mm` with a ruler. If the dot
+   row is then still above or below the height of the scan plane on objects
+   at every distance, it is `cam_tilt`; if near and far objects disagree, it
+   is `lidar_up_mm`.
+4. `lidar_fwd_mm` / `lidar_right_mm` — measured, not tuned. They only matter
+   for objects within a metre or so.
+
+No lens distortion is modelled, so on a wide lens the dots drift off straight
+walls near the picture's edges.
 
 ### Region of interest
 
@@ -287,6 +419,7 @@ Coordinates are normalised 0–1, so they survive a resolution change. A detecti
 | Path | Returns |
 |------|---------|
 | `/` | Web UI — every camera plus the control panel |
+| `/api/services` | GET: the Pi's daemons (state, enabled, cgroup CPU and memory, uptime) plus `board` — cores, cpu, load, memory, SoC temp, `vcgencmd get_throttled` decoded (including under-voltage *since boot*), wifi and RNDIS addresses, and robot-link's state read from its status file. POST `{"unit","action"}`: start/stop/restart one of hailo-tracker, robot-linkd, lidar. CORS-open — the bot dashboard that shows it is served from the Bone |
 | `/video` | MJPEG stream from camera 0. Drop into Home Assistant, VLC, or an `<img>` tag |
 | `/video/<n>` | MJPEG stream from camera `n` |
 | `/snapshot` | Latest annotated frame from camera 0, single JPEG |
@@ -381,35 +514,36 @@ Full list via `python3 hailo_tracker.py --list-classes`. Common ones:
 
 ## Architecture
 
-One `CameraPipeline` per camera, all the way from `rpicam-vid` to the published JPEG. The NPU is the only shared stage:
+One `CameraPipeline` per camera, all the way from `rpicam-vid` to the published JPEG. The NPU is the only shared stage, and one thread owns it:
 
 ```
-cam0 (IMX708)                      cam1 (IMX477)
-    ↓ rpicam-vid --camera 0            ↓ rpicam-vid --camera 1
-capture thread                     capture thread
-JPEG demux → decode → rotate       JPEG demux → decode → rotate
-    ↓ letterbox 640×640                ↓ letterbox 640×640
-    └──────────────┬────────────────────┘
-                   ↓
-        Hailo-8L NPU (YOLOv8s)      ← one lock, requests serialised
-                   ↓ [80][N, 5] detections
-    ┌──────────────┴────────────────────┐
-    ↓                                   ↓
-parse → ROI → IoU tracker           parse → ROI → IoU tracker
-render thread → annotate → encode   render thread → annotate → encode
-    ↓                                   ↓
-FramePublisher ──┬── browser 1      FramePublisher ── browser
-                 ├── browser 2
+cam0 (IMX708)                         cam1 (IMX477)
+    ↓ rpicam-vid --camera 0               ↓ rpicam-vid --camera 1
+capture thread: pipe → newest JPEG    capture thread: pipe → newest JPEG
+    ↓ (one slot)                          ↓ (one slot)
+render thread: decode → rotate        render thread: decode → rotate
+    │   └─ newest frame ─┐    ┌─ newest frame ─┘   │
+    │                    ↓    ↓                    │
+    │            NPU thread (scheduler.py)         │
+    │            pick camera → letterbox → Hailo   │
+    │   ┌─ detections ───┘    └─ detections ───┐   │
+    ↓   ↓                                      ↓   ↓
+parse → ROI → tracker → Follow        parse → ROI → tracker → Follow
+annotate → encode                     annotate → encode
+    ↓                                     ↓
+FramePublisher ──┬── browser 1        FramePublisher ── browser
                  └── Home Assistant
 ```
 
-Each camera has its own capture thread, render thread, depth-2 queue, tracker, stats and publisher, so a hiccup on one camera — a restart, a slow encode, a stalled client — cannot drop frames on the other. What they share is the NPU, the event log and the detection settings.
+Each camera has its own capture thread, render thread, tracker, stats and publisher, so a hiccup on one camera — a restart, a slow encode, a stalled client — cannot drop frames on the other. What they share is the NPU, the event log and the detection settings.
 
-Capture and render are separate threads with a depth-2 queue between them, so a slow client or a busy encode can't back-pressure the NPU. The render thread encodes each frame exactly once no matter how many clients are watching.
+**The capture thread only reads.** It drains `rpicam-vid`'s pipe as fast as data arrives and keeps the newest complete JPEG in a one-frame slot. Decode, inference and drawing happen elsewhere, so the pipe never backs up. (Before this split, decode and inference ran inline in the capture thread. On a detecting camera every inference was time the pipe was not being read; the 64 KB pipe filled, `rpicam-vid` blocked on its write, and frames queued up inside `rpicam-vid` where nothing could discard them. That was the extra latency cam0 had over the stream-only cam1.)
 
-**Latency is bounded, throughput is not.** `rpicam-vid` never stops producing. If decode plus inference can't keep up with the camera — even briefly — the capture loop discards every buffered frame except the newest before decoding. Falling behind therefore costs you frames, never delay. The alternative (processing every frame in order) means a backlog that grows without limit: at 30fps captured and 20fps processed you accumulate ten frames a second, and after two minutes you're watching twenty-second-old video.
+**Video does not wait for the NPU.** The render thread decodes and publishes every frame it gets, drawing the boxes from the most recent inference for that camera, and hands the decoded frame to the NPU thread's slot for that camera. Results come back to the render thread, which runs the tracker, events and Follow update as soon as each one lands. The tracker is only ever updated on a fresh inference — never with the same detections twice — so `TRACK_MAX_MISSES` counts inferences, not video frames.
 
-`dropped` in `/stats` counts these. A steady non-zero number is normal and healthy; it means the camera is outrunning the NPU and you're seeing live video rather than a queue. Set `CAM_FRAMERATE` to whatever you actually sustain if you'd rather not waste the encode.
+**Latency is bounded, throughput is not.** `rpicam-vid` never stops producing. Every hand-off is a one-frame slot that the newer frame overwrites: capture → render holds the newest JPEG, render → NPU the newest decoded frame. If decode and encode can't keep up with the camera, or the NPU can't keep up with the frames offered to it, the older frame is discarded rather than queued. Falling behind therefore costs you frames, never delay. The alternative (processing every frame in order) means a backlog that grows without limit: at 30fps captured and 20fps processed you accumulate ten frames a second, and after two minutes you're watching twenty-second-old video.
+
+`dropped` in `/stats` counts these. A steady non-zero number is normal and healthy; it means the camera is outrunning the render thread (decode + draw + encode) and you're seeing live video rather than a queue. Frames the NPU skips are not counted here; compare `detect_fps` with `fps` for that. Set `CAM_FRAMERATE` to whatever you actually sustain if you'd rather not waste the encode.
 
 ## Files
 
@@ -419,10 +553,18 @@ Capture and render are separate threads with a depth-2 queue between them, so a 
 | `tracker.py` | IoU tracker with velocity prediction |
 | `events.py` | SQLite event log, snapshot store, webhooks |
 | `webui.py` | The browser UI (single self-contained page) |
+| `follow.py` | Target following: class ranking, drive command, robot-linkd client |
+| `scheduler.py` | NPU scheduling across cameras: 50/50 scan, focus on the best-ranked target |
+| `lidar_overlay.py` | Lidar scan projected into a camera picture, and the poller for the lidar daemon |
 | `install.sh` / `uninstall.sh` | systemd service, udev rule, env file |
 | `download_model.sh` | Fetches the `.hef` |
 | `hailo-tracker.env` | Your settings — created by `install.sh`, gitignored |
 | `events.db` | SQLite event log — created on first run, gitignored |
+| `follow.json` | Follow settings saved from the UI — device-owned, gitignored, not rsynced |
+| `cameras.json` | Per-camera settings saved from the UI — device-owned, gitignored, not rsynced |
+| `bashrc.pi`, `config/` | The Pi's shell setup and the tracker/robot-link aliases |
+| `tools/pisvc.py` | Pi service console — status and restart for every daemon on the board |
+| `tools/install_keybindings.py` | Installs the VS Code shortcuts and terminal profiles |
 | `snapshots/` | Saved detection frames, if enabled |
 | `tests/` | Off-device test harness |
 | `doc/` | Diagrams |
@@ -438,7 +580,74 @@ pip install flask opencv-python numpy
 
 It starts **two** fake cameras — the stand-in answers `--list-cameras` with an IMX708 on port 0 and an IMX477 on port 1, each advertising sensor modes — so camera enumeration, mode parsing, per-camera config, live reconfiguration and switching detection on and off at runtime are all covered. It also seeds a pre-multi-camera `events.db` so the schema migration is exercised, and checks that changing a camera's resolution restarts only that camera and is not counted as a capture error. It verifies the letterbox round trip, track ID stability, live reconfiguration, multi-client streaming, the event log, and clean shutdown. It writes `tests/output_sample.jpg` so you can eyeball the annotation.
 
+Following is covered twice: `tests/test_follow.py` unit-tests the steering and
+drive maths, the ranked class choice, locking, the Bone-down hold, persistence
+and the "why" messages; the pipeline harness runs the real tracker against a
+fake robot-linkd socket and checks that commands arrive, steer toward the
+target, stop when disabled, and that picking a stream-only camera turns its
+detection on.
+
+The fake camera tool is put on `PATH` under all three names the tracker may
+call -- `rpicam-vid`, `rpicam-hello`, `libcamera-hello` -- so on a real Pi the
+harness still sees the fake pair, not the physical cameras.
+
+The lidar overlay has `tests/test_lidar_overlay.py` for the projection maths
+(centre, edges, rear camera, height, tilt, offsets), the poller (silent while
+no camera wants it) and the drawing; the pipeline harness runs a fake lidar
+daemon and checks the keys round-trip, bad values are refused, no capture
+restart happens, and polling starts and stops with the checkbox. The harness
+keeps its `cameras.json` in its temp directory, so running it on the Pi does
+not overwrite the live one.
+
+## Findings and gotchas
+
+- **Hailo's NMS output is y-first.** Each box is `[y_min, x_min, y_max, x_max,
+  score]`. Reading it x-first put confident boxes in the wrong place, and the
+  tests passed anyway because the fake NPU emitted the same wrong order. The
+  default is now `BOX_ORDER=yxyx` and the fake matches the real layout.
+- **A test double that agrees with the bug proves nothing.** The same lesson,
+  twice: the fake NPU above, and the camera shim, which only replaced
+  `rpicam-vid` while enumeration asks `rpicam-hello` first -- on the Pi the
+  harness read the real cameras and failed on hardware it never uses.
+- **On this robot the HQ camera is on port 0** (`cam0 imx477`, fixed focus) and
+  the Camera Module 3 on port 1 (`cam1 imx708`, autofocus) -- the reverse of the
+  examples in these docs. The tracker detects each port's sensor, so autofocus
+  flags go to the right one either way; pick the Follow camera to match.
+- **Following needs detection on the Follow camera.** Choosing cam1 while it was
+  stream-only used to do nothing but say "searching"; now it switches detection
+  on.
+- **"obeying Pi" with x/y at 0 is not a link fault.** The whole path works; the
+  follower has no target. Read the Target line.
+- **Frames go to the NPU in BGR.** YOLO models are usually trained on RGB. Boxes
+  land correctly either way; if class choice or confidence looks off for
+  colour-dependent objects, that is the next thing to check.
+- **The rsync deploy uses `--delete`.** Anything the Pi writes next to the code
+  must be in the task's exclude list (and `.gitignore`), or the next deploy
+  deletes it. `follow.json` was added to both.
+
 ## Service Management
+
+The **bot dashboard's Pi box** (bottom-left, beside the Bone's) shows the same
+units with start/stop/restart buttons, over `/api/services`. It talks to the Pi
+directly rather than through robot-link, so it still answers when the link is
+the thing that is broken. Control needs root, so `install.sh` writes
+`/etc/sudoers.d/hailo-tracker-services` allowing exactly those three verbs on
+exactly those three units with no password — `uninstall.sh` removes it. sshd is
+shown and deliberately not controllable: stopping it from a web page strands
+the board.
+
+Over ssh, `psvc` (`tools/pisvc.py`) puts every daemon this Pi runs on one screen —
+hailo-tracker, robot-linkd, lidar and sshd — with state, whether it is enabled,
+CPU and memory from the unit's *cgroup* rather than its main PID (so a service
+that forks is charged for its children), and how long it has been up. Keys:
+`r` restart, `s` stop, `S` start, `e`/`d` enable and disable, `l` for the last
+20 log lines, `f` to follow the log, `q` to quit. It drops the screen while a
+command runs so sudo can own the terminal rather than having its password
+prompt swallowed. `psvcs` prints the same table once, for a pipe or a log.
+Units that are not installed are skipped, so the same list works on a Pi
+running only some of them.
+
+By hand:
 
 ```bash
 sudo systemctl status hailo-tracker
@@ -448,6 +657,49 @@ sudo systemctl restart hailo-tracker
 ```
 
 ## Troubleshooting
+
+**The Pi cannot resolve anything — `git`, `apt` and `pip` hang — but it is
+online.** Symptoms that send you the wrong way: ping fails to everything,
+*including the router*, while `curl -o /dev/null -w '%{http_code}' https://1.1.1.1`
+returns a real status code. Two separate things are true at once — the router
+drops ICMP, so every ping test is noise, and it also swallows port 53, so DNS
+times out while routed traffic is fine. With a USB/RNDIS link to the Bone in
+the picture it looks exactly like the USB interface stealing the default route,
+which is why the first thing to check is what is actually broken:
+
+```bash
+resolvectl status | head -40        # which link holds DNS, and which server
+getent hosts github.com             # nothing printed = the lookup failed
+```
+
+`Current Scopes: none` on the USB link clears it of suspicion. If wlan0's only
+server is the router and queries to it hang, go around it on port 853:
+
+```bash
+nmcli -t -f NAME,DEVICE con show --active
+sudo nmcli con mod "<wifi connection>" ipv4.ignore-auto-dns yes \
+  ipv4.dns "1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com" \
+  connection.dns-over-tls yes
+sudo nmcli con up "<wifi connection>"
+resolvectl status wlan0 | head -8   # wants +DNSOverTLS
+```
+
+DNS-over-TLS rides on 853, which consumer "DNS protection" features rarely
+touch. The cost is that LAN hostnames the router resolved stop working from the
+Pi — reach local machines by IP, or add them to `/etc/hosts`. The actual fault
+is on the router and applies to every device on the network, the Bone included.
+
+**Follow says `searching:`** — the rest of the line is the reason. *no detections
+from camN* means that camera is not detecting (pick it again as the Follow
+camera, or tick its detect box); *cam1 sees one -- switch Follow camera?* means
+the target is on the other camera; *none confirmed yet* means the track has not
+had enough hits; *sees X; none in ...* means the class is not in the list.
+
+**Bone control says `gate closed (dashboard Pi Drive)`** — arm the robot and turn
+Pi Drive on in the balance_bot dashboard. The gate shuts on every disarm.
+
+**Bone control says `unknown`** — the Bone has not reported for 3 s: robot-link
+on the Bone is older than the Pi's, or robot-link-boned cannot reach balance_bot.
 
 **`HAILO_OUT_OF_PHYSICAL_DEVICES` (error 74)** — "not enough free devices, requested: 1, found: 0". The count is of *free* devices, not present ones, so this means one of two different things. Check which:
 
@@ -475,7 +727,10 @@ uname -r
 find /lib/modules -name 'hailo_pci*'
 ```
 
-If those disagree, rebuild for the running kernel:
+If those disagree, rebuild for the running kernel. The headers for that exact
+kernel must be installed first -- a kernel update that arrives without them
+leaves DKMS building only for the older kernels, and `/dev/hailo0` missing on
+the new one even though `lspci` still shows the Hailo-8:
 
 ```bash
 sudo apt install -y linux-headers-$(uname -r)
@@ -561,7 +816,7 @@ Where the time goes, in rough order: NPU inference (~30ms, fixed), JPEG decode o
 
 To buy frames back: lower `CAM_WIDTH`/`CAM_HEIGHT` first (decode dominates above 720p), then `JPEG_QUALITY`, then `INFER_EVERY_N` as a last resort — the tracker coasts between inferences, so 2 or 3 is usually invisible for slow-moving subjects.
 
-**With detection on two cameras** the ~30ms of inference is spent alternately, so each camera sees roughly half the inference rate while both keep streaming video at full framerate. If that isn't enough, `CAM1_INFER_EVERY_N=2` gives camera 0 the larger share rather than splitting evenly.
+**With detection on two cameras** the ~30ms of inference is shared by the scheduler (see [NPU sharing](#npu-sharing)): 50/50 while scanning, 80/20 toward the camera holding the best target. Both keep streaming video at full framerate either way. `detect_fps` in `/stats` shows the inference rate each camera is actually getting.
 
 ## Roadmap
 

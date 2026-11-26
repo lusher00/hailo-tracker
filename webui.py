@@ -37,6 +37,7 @@ PAGE = """<!DOCTYPE html>
           border-radius: 99px; padding: 2px 9px; white-space: nowrap; }
   .pill b { color: var(--fg); font-weight: 600; }
   .spacer { margin-left: auto; }
+  .mismatch { color: var(--warn, #e0a030); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block;
          background: var(--accent); vertical-align: middle; margin-right: 5px; }
   .dot.stale { background: #e2534a; }
@@ -60,6 +61,36 @@ PAGE = """<!DOCTYPE html>
   .stage img { width: 100%; min-height: 220px; max-height: 78vh;
                object-fit: contain; display: block; background: #000; }
   .stages:not(.solo) .stage img { max-height: 46vh; }
+
+  /* Bigger video. "wide" drops the settings column below the cameras and
+     lifts the height caps; "full" (dbl-click a picture, or its full button)
+     gives one camera the whole screen. Esc leaves full screen. */
+  body.wide main { grid-template-columns: 1fr; }
+  body.wide .stage img { max-height: 92vh; }
+  body.wide .stages:not(.solo) .stage img { max-height: 86vh; }
+  /* Full screen. The !important on the picture sizes is deliberate: the
+     normal height caps above (.stages:not(.solo) .stage img, and the
+     body.wide variants) have higher specificity than :fullscreen selectors
+     and would otherwise keep winning, leaving a 46vh picture floating in a
+     black screen. The stage is a column flexbox: caption bar on top, the
+     picture takes whatever height is left. */
+  .stage:fullscreen { border: 0; border-radius: 0; height: 100vh; }
+  .stage:fullscreen .shot { flex: 1; min-height: 0; }
+  .stage:fullscreen img { width: 100% !important; height: 100% !important;
+                          max-height: none !important; min-height: 0 !important; }
+  .stage img { cursor: zoom-in; }
+  .stage:fullscreen img { cursor: zoom-out; }
+  /* All cameras full screen at once (header "full" button): the stages grid
+     itself goes full screen, one column per camera, each picture filling its
+     column's height. With one camera this is the same as that camera's own
+     full button. */
+  .stages:fullscreen { background: #000; gap: 0; padding: 0;
+                       grid-template-columns: repeat(var(--ncam, 1), 1fr); height: 100vh; }
+  .stages:fullscreen .stage { border: 0; border-radius: 0; height: 100vh; }
+  .stages:fullscreen .shot { flex: 1; min-height: 0; }
+  .stages:fullscreen .stage img { width: 100% !important; height: 100% !important;
+                                  max-height: none !important; min-height: 0 !important; }
+  #wideBtn.on { color: var(--accent); border-color: var(--accent); }
   .dead { position: absolute; inset: 0; display: none; flex-direction: column;
           align-items: center; justify-content: center; gap: 6px;
           color: #e2534a; text-align: center; padding: 16px; font-size: 12px; }
@@ -100,6 +131,7 @@ PAGE = """<!DOCTYPE html>
       border-radius: 4px; padding: 6px 8px; font: inherit; }
   input[type=text] { width: 100%; }
   input[type=number] { width: 84px; text-align: right; }
+  input[type=range] { accent-color: var(--accent); width: 150px; cursor: pointer; }
   input:focus { outline: none; border-color: var(--accent); }
   .hint { color: #4c545e; font-size: 10.5px; margin-top: 6px; }
 
@@ -157,6 +189,8 @@ PAGE = """<!DOCTYPE html>
   <span class="pill"><b id="hLive">0</b> tracked now</span>
   <span class="pill" id="hModel">–</span>
   <span class="spacer"></span>
+  <button id="wideBtn" title="video full width, settings below">wide</button>
+  <button id="fullBtn" title="all cameras full screen (Esc to leave)">full</button>
   <span class="pill" id="hUptime">–</span>
 </header>
 
@@ -183,13 +217,22 @@ PAGE = """<!DOCTYPE html>
       </div>
       <label class="row"><span>Follow</span>
         <input type="checkbox" id="fEnabled"></label>
+      <label class="row"><span>announce</span>
+        <input type="checkbox" id="fAnnounce" title="play the class name on the Pi speaker when a new target is locked"></label>
+      <label class="row"><span>announce_volume <span id="fVolVal" class="num"></span></span>
+        <input type="range" id="fVolume" min="0" max="100" step="5"
+               title="announcement level, percent; applied to each clip by robot-linkd"></label>
       <label class="row"><span>Classes, ranked</span>
         <input type="text" id="fClasses" placeholder="cat, dog, animal" autocomplete="off"></label>
+      <label class="row"><span>rear_cameras</span>
+        <input type="text" id="fRear" placeholder="1" autocomplete="off"
+               title="camera indices that look backward: steer and drive are negated when following from one"></label>
       <div id="fFields"></div>
       <div class="hint">The Pi only proposes. The Bone applies it only while its
         Pi-drive gate is open and the stick is centred; no commands are sent
         while the Bone link is down. A higher-ranked class takes over from a
-        lower one. <b>animal</b> = any animal. Settings persist except Follow,
+        lower one. <b>animal</b> = any animal. Picking a Follow camera turns
+        detection on for it. Settings persist except Follow,
         which is always off after a restart.</div>
     </div>
 
@@ -235,6 +278,51 @@ PAGE = """<!DOCTYPE html>
       <div class="btn-row">
         <button id="btnCsv">Export CSV</button>
       </div>
+    </div>
+
+    <div class="card" id="lidarCard">
+      <h2>Lidar</h2>
+      <canvas id="lidarCanvas" width="320" height="320"
+              style="width:100%;aspect-ratio:1;background:#080b0e;
+                     border:1px solid var(--line);border-radius:5px"></canvas>
+      <div class="live" style="margin-top:8px">
+        <div><span class="k">State</span><span id="lidState">–</span></div>
+        <div><span class="k">Ahead &plusmn;15&deg;</span><span id="lidAhead">–</span></div>
+        <div><span class="k">Nearest</span><span id="lidNear">–</span></div>
+        <div><span class="k">RPM</span><span id="lidRpm">–</span></div>
+        <div><span class="k">No return</span><span id="lidInvalid">–</span></div>
+        <div><span class="k">Packets/s</span><span id="lidPkts">–</span></div>
+        <div><span class="k">Checksum bad/s</span><span id="lidBad">–</span></div>
+        <div><span class="k">Fresh points</span><span id="lidFresh">–</span></div>
+      </div>
+      <label class="row"><span>Range, mm</span>
+        <input type="number" id="lidRange" min="500" max="12000" step="500" value="5000"></label>
+      <div class="btn-row">
+        <button id="lidStart">Start motor</button>
+        <button id="lidStop">Stop motor</button>
+      </div>
+      <h2 style="margin-top:14px">Camera overlay</h2>
+      <div id="lidCams"></div>
+      <label class="row"><span>lidar_src</span>
+        <select id="lidSrc">
+          <option value="dist_med">dist_med</option>
+          <option value="dist">dist</option>
+        </select></label>
+      <label class="row"><span>lidar_max_mm</span>
+        <input type="number" id="lidMax" min="200" max="16000" step="100" value="5000"></label>
+      <div class="hint">lidar_overlay draws the scan into that camera's picture:
+        red near, blue at lidar_max_mm, nearest point in view labelled.
+        dist_med is the median of the last few revolutions (steady, about
+        half a second behind anything moving); dist is the newest revolution,
+        raw. Where the scanner sits relative to each camera is set in that
+        camera's block under Cameras (hfov, lidar_yaw, lidar_*_mm,
+        cam_tilt).</div>
+      <div class="hint">Served by the lidar daemon on this Pi, port 8081 &mdash;
+        separate from the tracker, so it keeps working if either one is
+        restarted. Distance is 14-bit millimetres; a sample the scanner flags
+        as no-return reads 0 and is not plotted. RPM is counted from the scan
+        itself, with the module's own figure in brackets. Nothing here steers
+        the robot.</div>
     </div>
 
     <div class="card">
@@ -286,6 +374,7 @@ function el(tag, cls, text) {
 function renderStages() {
   const box = document.getElementById('stages');
   box.className = 'stages' + (CAMERAS.length < 2 ? ' solo' : '');
+  box.style.setProperty('--ncam', String(Math.max(1, CAMERAS.length)));
   box.innerHTML = '';
 
   CAMERAS.forEach(c => {
@@ -309,7 +398,12 @@ function renderStages() {
 
     cap.appendChild(el('span', 'who', c.name));
     if (c.sensor) cap.appendChild(el('span', 'sensor', c.sensor));
-    cap.appendChild(el('span', 'sensor', c.width + '×' + c.height));
+    // Configured size until the first frame arrives; the poll then overwrites
+    // it with the size of what is actually streaming (status "frame").
+    const res = el('span', 'sensor', c.width + '×' + c.height);
+    res.id = 'capRes' + c.index;
+    res.title = 'size of the streamed frame';
+    cap.appendChild(res);
 
     const fps = el('span', 'num', '–');
     fps.id = 'capFps' + c.index;
@@ -326,11 +420,55 @@ function renderStages() {
     snap.onclick = () => saveSnapshot(c.index);
     cap.appendChild(snap);
 
+    const full = el('button', null, 'full');
+    full.title = 'this camera full screen (Esc to leave)';
+    full.onclick = () => toggleFull(stage);
+    cap.appendChild(full);
+    img.addEventListener('dblclick', () => toggleFull(stage));
+
     stage.appendChild(cap);      // identity first, then the picture
     stage.appendChild(shot);
     box.appendChild(stage);
   });
 }
+
+// One element at a time: a stage (that camera alone) or the stages grid
+// (every camera side by side). The webkit-prefixed names cover Safari builds
+// that still lack the unprefixed Fullscreen API on non-<video> elements.
+function fullscreenEl() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function toggleFull(target) {
+  const cur = fullscreenEl();
+  if (cur) {
+    const leave = document.exitFullscreen || document.webkitExitFullscreen;
+    if (leave) { try { const r = leave.call(document); if (r && r.catch) r.catch(() => {}); } catch (e) {} }
+    if (cur === target) return;          // plain toggle off
+    // Switching from one target to another: wait for the exit before entering.
+    document.addEventListener('fullscreenchange', () => enterFull(target), { once: true });
+    return;
+  }
+  enterFull(target);
+}
+function enterFull(target) {
+  const req = target.requestFullscreen || target.webkitRequestFullscreen;
+  if (!req) { toast('full screen is not available in this browser'); return; }
+  try { const r = req.call(target); if (r && r.catch) r.catch(() => {}); } catch (e) {}
+}
+document.getElementById('fullBtn').onclick = () => toggleFull(document.getElementById('stages'));
+
+(function wideInit() {
+  const btn = document.getElementById('wideBtn');
+  const apply = on => {
+    document.body.classList.toggle('wide', on);
+    btn.classList.toggle('on', on);
+    try { localStorage.setItem('ht_wide', on ? '1' : '0'); } catch (e) { /* private mode */ }
+  };
+  let on = false;
+  try { on = localStorage.getItem('ht_wide') === '1'; } catch (e) { /* private mode */ }
+  apply(on);
+  btn.onclick = () => apply(!document.body.classList.contains('wide'));
+})();
 
 // ---------- per-camera controls ----------
 //
@@ -436,6 +574,22 @@ function renderCamRows() {
              (c.effects || ['none']).map(v => ({value: v, label: v})), c.effect);
     eff.onchange = () => pushCamera(i, {effect: eff.value});
 
+    // Lidar overlay geometry. Applies on the next frame, no capture restart,
+    // so each one is sent as soon as it is committed (Enter or leaving the box).
+    body.appendChild(el('div', 'note', 'lidar overlay geometry'));
+    [['hfov', '0.5'], ['lidar_yaw', '1'], ['lidar_fwd_mm', '5'],
+     ['lidar_right_mm', '5'], ['lidar_up_mm', '5'], ['cam_tilt', '0.5']]
+      .forEach(([key, step]) => {
+        const inp = numField(body, key, 'cL_' + key + i, c[key], step);
+        inp.onchange = () => {
+          const v = parseFloat(inp.value);
+          if (!isFinite(v)) { inp.value = c[key]; return; }
+          const patch = {}; patch[key] = v;
+          c[key] = v;
+          pushCamera(i, patch);
+        };
+      });
+
     const row = el('div', 'btn-row');
     const apply = el('button', null, 'Apply');
     apply.onclick = () => applyCamera(i);
@@ -449,6 +603,30 @@ function renderCamRows() {
 
     block.appendChild(body);
     box.appendChild(block);
+  });
+  renderLidarCams();
+}
+
+// One lidar_overlay box per camera, in the Lidar card. Fires immediately.
+function renderLidarCams() {
+  const box = document.getElementById('lidCams');
+  if (!box) return;
+  box.innerHTML = '';
+  CAMERAS.forEach(c => {
+    const row = el('label', 'row');
+    const name = el('span');
+    name.appendChild(el('b', null, c.name + ' '));
+    name.appendChild(document.createTextNode('lidar_overlay'));
+    row.appendChild(name);
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = !!c.lidar_overlay;
+    cb.onchange = () => {
+      c.lidar_overlay = cb.checked;
+      pushCamera(c.index, {lidar_overlay: cb.checked});
+    };
+    row.appendChild(cb);
+    box.appendChild(row);
   });
 }
 
@@ -499,7 +677,42 @@ async function refreshCameras() {
     if (!camsDirty) CAMERAS.forEach(cam => { detect[cam.index] = !!cam.detect; });
     renderStages();
     renderCamRows();
+    refreshFollowCameras();
   } catch (e) { /* next poll will try again */ }
+}
+
+// The Follow panel's Camera dropdown is built once, from whatever CAMERAS held
+// at that moment. A camera that came up later (or a different order after a
+// restart) was missing from it, so it could not be selected, and
+// fillFollowConfig() setting a value with no matching option left the select
+// showing the first entry -- which read as "it won't let me pick cam0".
+// Rebuild the options in place whenever the camera list changes, keeping the
+// current value, and never bind a value that has no option.
+function followCameraOptions() {
+  return CAMERAS.map(c => ({ value: c.index,
+                             label: (c.name || ('cam' + c.index)) + (c.sensor ? ' ' + c.sensor : '') }));
+}
+function refreshFollowCameras() {
+  const cam = document.getElementById('fCamera');
+  if (!cam) return;
+  const keep = cam.value;
+  cam.innerHTML = '';
+  followCameraOptions().forEach(o => {
+    const opt = document.createElement('option');
+    opt.value = o.value;
+    opt.textContent = o.label;
+    cam.appendChild(opt);
+  });
+  if ([...cam.options].some(o => o.value === String(keep))) cam.value = keep;
+}
+function setFollowCamera(cam, value) {
+  if (![...cam.options].some(o => o.value === String(value))) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = 'cam' + value;
+    cam.appendChild(opt);
+  }
+  cam.value = value;
 }
 
 async function saveSnapshot(index) {
@@ -625,15 +838,18 @@ async function poll() {
     document.getElementById('dot').className = 'dot' + (s.healthy ? '' : ' stale');
 
     const list = s.cameras || [];
+    // Resolution is part of the shape: after an Apply the panels and the
+    // control values both need rebuilding from what the server now has.
+    // This used to be checked only when the detect signature changed, so an
+    // Apply that changed just the resolution never refreshed CAMERAS and the
+    // dropdown kept showing (and re-rendering) the old size.
+    const shape = list.map(c => c.index + ':' + c.sensor + ':' + c.resolution).join(',');
+    const known = CAMERAS.map(c => c.index + ':' + c.sensor + ':' +
+                                   c.width + 'x' + c.height).join(',');
+    if (shape !== known) { refreshCameras(); return setTimeout(poll, 2000); }
     const sig = list.map(c => c.index + ':' + c.sensor + ':' + c.detect).join(',');
     if (sig !== camSig) {
-      // Resolution is part of the shape: after an Apply the panels and the
-      // control values both need rebuilding from what the server now has.
-      const shape = list.map(c => c.index + ':' + c.sensor + ':' + c.resolution).join(',');
-      const known = CAMERAS.map(c => c.index + ':' + c.sensor + ':' +
-                                     c.width + 'x' + c.height).join(',');
       camSig = sig;
-      if (shape !== known) { refreshCameras(); return setTimeout(poll, 2000); }
       // Same cameras, detection changed elsewhere — resync the checkboxes.
       if (!camsDirty) {
         list.forEach(c => { detect[c.index] = !!c.detect; });
@@ -644,6 +860,18 @@ async function poll() {
     list.forEach(c => {
       const f = document.getElementById('capFps' + c.index);
       if (f) f.textContent = c.fps.toFixed(1);
+      const r = document.getElementById('capRes' + c.index);
+      if (r) {
+        const actual = (c.frame || '').replace('x', '\u00d7');
+        const asked = (c.resolution || '').replace('x', '\u00d7');
+        r.textContent = actual || asked;
+        // Rotation by 90/270 swaps the two, so compare the sorted pair.
+        const norm = v => v.split('\u00d7').map(Number).sort((a, b) => a - b).join('x');
+        r.classList.toggle('mismatch', !!actual && norm(actual) !== norm(asked));
+        r.title = actual && norm(actual) !== norm(asked)
+          ? 'streaming ' + actual + ', configured ' + asked
+          : 'size of the streamed frame';
+      }
 
       // A camera with no frames is the one thing this page must never render
       // as an absence. Say it is broken, and say where to look.
@@ -711,10 +939,19 @@ function fillFollowConfig(cfg) {
   const act = document.activeElement;
   const en = document.getElementById('fEnabled');
   en.checked = !!cfg.enabled;
+  const an = document.getElementById('fAnnounce');
+  if (an && act !== an) an.checked = !!cfg.announce;
+  const vol = document.getElementById('fVolume');
+  if (vol && act !== vol && cfg.announce_volume !== undefined) {
+    vol.value = cfg.announce_volume;
+    document.getElementById('fVolVal').textContent = cfg.announce_volume + '%';
+  }
   const cl = document.getElementById('fClasses');
   if (act !== cl) cl.value = (cfg.classes || []).join(', ');
+  const rc = document.getElementById('fRear');
+  if (rc && act !== rc) rc.value = (cfg.rear_cameras || []).join(', ');
   const cam = document.getElementById('fCamera');
-  if (cam && act !== cam) cam.value = cfg.camera;
+  if (cam && act !== cam) setFollowCamera(cam, cfg.camera);
   FOLLOW_FIELDS.forEach(([k]) => {
     const inp = document.getElementById('f_' + k);
     if (inp && act !== inp) inp.value = cfg[k];
@@ -724,9 +961,12 @@ function fillFollowConfig(cfg) {
 function buildFollow(cfg) {
   const box = document.getElementById('fFields');
   box.innerHTML = '';
-  const cam = selField(box, 'Camera', 'fCamera',
-    CAMERAS.map(c => ({ value: c.index, label: c.name || ('cam' + c.index) })), cfg.camera);
-  cam.addEventListener('change', () => pushFollow({ camera: parseInt(cam.value, 10) }));
+  const cam = selField(box, 'Camera', 'fCamera', followCameraOptions(), cfg.camera);
+  setFollowCamera(cam, cfg.camera);
+  cam.addEventListener('change', () => {
+    pushFollow({ camera: parseInt(cam.value, 10) });
+    cam.blur();   // let the next poll's fillFollowConfig() show what the server took
+  });
   FOLLOW_FIELDS.forEach(([k, label, step]) => {
     const inp = numField(box, label, 'f_' + k, cfg[k], step);
     inp.addEventListener('change', () => {
@@ -736,8 +976,17 @@ function buildFollow(cfg) {
   });
   document.getElementById('fEnabled').addEventListener('change',
     e => pushFollow({ enabled: e.target.checked }));
+  document.getElementById('fAnnounce').addEventListener('change',
+    e => pushFollow({ announce: e.target.checked }));
+  const vol = document.getElementById('fVolume');
+  vol.addEventListener('input',
+    () => { document.getElementById('fVolVal').textContent = vol.value + '%'; });
+  vol.addEventListener('change',
+    () => { pushFollow({ announce_volume: parseInt(vol.value, 10) }); vol.blur(); });
   document.getElementById('fClasses').addEventListener('change',
     e => pushFollow({ classes: e.target.value }));
+  document.getElementById('fRear').addEventListener('change',
+    e => pushFollow({ rear_cameras: e.target.value }));
   followBuilt = true;
 }
 
@@ -762,20 +1011,176 @@ async function pollFollow() {
     if (!b.robot_linkd) followSet('fLink', 'robot-linkd not running', bad);
     else followSet('fLink', b.link_up ? 'up' : 'down', b.link_up ? ok : bad);
     followSet('fVolt', b.voltage == null ? '–' : b.voltage.toFixed(2) + ' V');
-    if (b.control == null) followSet('fCtl', 'unknown (needs balance_bot)');
-    else if (typeof b.control === 'object')
-      followSet('fCtl', b.control.applying ? 'obeying Pi' : ('ignoring: ' + (b.control.reason || '?')),
-                b.control.applying ? ok : bad);
-    else followSet('fCtl', String(b.control));
+    // What balance_bot is doing with our commands, relayed by robot-link.
+    const CTL = {
+      'applying':         ['obeying Pi', ok],
+      'no command':       ['gate open, waiting for commands', ok],
+      'stick':            ['stick has control', bad],
+      'gate closed':      ['gate closed (dashboard Pi Drive)', bad],
+      'disarmed':         ['disarmed', bad],
+      'balance_bot down': ['balance_bot not running', bad],
+      'no telemetry':     ['no word from balance_bot', bad],
+    };
+    if (!b.link_up) followSet('fCtl', '–');
+    else if (b.control == null) followSet('fCtl', 'unknown (Bone not reporting)', bad);
+    else {
+      const c = CTL[b.control.state] || [b.control.state || '?', bad];
+      followSet('fCtl', c[0], c[1]);
+    }
     const t = f.target;
     followSet('fTarget', t ? t.class + ' #' + t.id + '  size ' + (t.size * 100).toFixed(1) + '%'
-                           : (f.enabled ? 'searching…' : 'off'));
+                           : (f.enabled ? 'searching: ' + (f.why || '…') : 'off'),
+              t ? ok : (f.enabled ? bad : ''));
     if (!f.enabled) followSet('fCmd', 'off');
     else if (f.sending) followSet('fCmd', 'x ' + f.command.x.toFixed(2) + '  y ' + f.command.y.toFixed(2), ok);
     else followSet('fCmd', b.link_up ? 'not sending' : 'held: no Bone', bad);
   } catch (e) { /* the video matters more than this card */ }
   setTimeout(pollFollow, 1000);
 }
+
+// ---------- lidar ----------
+// The daemon owns the serial port and lives beside this app on the same Pi,
+// so the only unknown is the port. Everything here is read-only apart from
+// the two motor buttons.
+const LIDAR_BASE = location.protocol + '//' + location.hostname + ':8081';
+const lidCanvas = document.getElementById('lidarCanvas');
+const lidRangeIn = document.getElementById('lidRange');
+let lidFailed = 0;
+
+function lidSet(id, text, color) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = color || '';
+}
+
+// Polar plot, 0 degrees up. Rings every metre, labelled on the vertical so a
+// distance can be read off without counting them.
+function lidDraw(scan, maxMm) {
+  const cv = lidCanvas, ctx = cv.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const size = Math.max(160, Math.round(cv.clientWidth));
+  if (cv.width !== Math.round(size * dpr)) {
+    cv.width = cv.height = Math.round(size * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+  const cx = size / 2, cy = size / 2, r = size / 2 - 12;
+
+  ctx.strokeStyle = '#1b2027';
+  ctx.fillStyle = '#4c545e';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+  for (let mm = 1000; mm <= maxMm; mm += 1000) {
+    const rr = r * mm / maxMm;
+    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillText((mm / 1000) + 'm', cx + 2, cy - rr - 2);
+  }
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
+  ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
+  ctx.stroke();
+  ctx.fillText('0', cx + 3, cy - r + 9);
+
+  if (!scan) return;
+  const d = scan.dist || [];
+  for (let a = 0; a < d.length; a++) {
+    const mm = d[a];
+    if (mm == null || mm <= 0) continue;           // -1 stale, 0 no return
+    const t = a * Math.PI / 180;
+    const rr = r * Math.min(mm, maxMm) / maxMm;
+    const x = cx + Math.sin(t) * rr, y = cy - Math.cos(t) * rr;
+    // Beyond the chosen range the point is real but clamped: draw it dim on
+    // the rim rather than dropping it, so a wide-open room still looks open.
+    // The forward 30 degrees are amber purely so the front of the robot is
+    // identifiable at a glance — it is not a warning.
+    ctx.fillStyle = mm > maxMm ? '#2c3740'
+                  : (a <= 15 || a >= 345) ? '#d9a441' : '#39d98a';
+    ctx.fillRect(x - 1, y - 1, 2, 2);
+  }
+  ctx.fillStyle = '#e6edf3';
+  ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+}
+
+function lidStats(scan) {
+  const d = scan.dist || [];
+  let near = null, nearA = 0, ahead = null;
+  for (let a = 0; a < d.length; a++) {
+    const mm = d[a];
+    if (mm == null || mm <= 0) continue;
+    if (near === null || mm < near) { near = mm; nearA = a; }
+    if ((a <= 15 || a >= 345) && (ahead === null || mm < ahead)) ahead = mm;
+  }
+  const fmt = mm => mm === null ? 'clear' : (mm / 1000).toFixed(2) + ' m';
+  lidSet('lidAhead', fmt(ahead), ahead !== null && ahead < 400 ? '#e2534a' : '');
+  lidSet('lidNear', near === null ? 'clear' : fmt(near) + ' at ' + nearA + '\u00b0');
+}
+
+async function lidControl(motor) {
+  try {
+    await fetch(LIDAR_BASE + '/control', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ motor }),
+    });
+  } catch (e) { toast('lidar daemon not reachable'); }
+}
+
+async function pollLidar() {
+  const maxMm = Math.max(500, Number(lidRangeIn.value) || 5000);
+  try {
+    const r = await fetch(LIDAR_BASE + '/scan', { cache: 'no-store' });
+    const s = await r.json();
+    lidFailed = 0;
+    const rates = s.rates || {};
+    lidSet('lidState',
+           !s.ok ? 'serial: ' + (s.serial_error || 'error')
+                 // motor is only what the daemon last asked for; spinning is
+                 // whether revolutions are actually arriving. An unpowered
+                 // scanner swallows startlds$ and looks "running".
+                 : !s.spinning ? 'not spinning — check power'
+                 : 'running, ' + (rates.revs || 0) + ' rev/s',
+           (!s.ok || !s.spinning) ? '#e2534a' : '#39d98a');
+    lidSet('lidRpm', s.rpm ? s.rpm.toFixed(0) + (s.rpm_reported ? '  (says ' + s.rpm_reported.toFixed(0) + ')' : '') : '–');
+    // Half the samples flagged is ordinary indoors; all of them means the
+    // laser is blocked or everything is out of range.
+    {
+      const per = (rates.packets || 0) * 4;
+      const pct = per ? 100 * (rates.invalid || 0) / per : null;
+      lidSet('lidInvalid', pct === null ? '–' : pct.toFixed(0) + '% of samples',
+             pct !== null && pct > 90 ? '#e2534a' : '');
+    }
+    lidSet('lidPkts', String(rates.packets ?? '–'));
+    lidSet('lidBad', String(rates.checksum_bad ?? '–'),
+           (rates.checksum_bad || 0) > 0 ? '#e2534a' : '');
+    lidSet('lidFresh', s.points_fresh + ' / 360',
+           s.points_fresh < 300 ? '#e2534a' : '');
+    lidDraw(s, maxMm);
+    lidStats(s);
+  } catch (e) {
+    lidFailed++;
+    lidSet('lidState', 'daemon not reachable on :8081', '#e2534a');
+    ['lidAhead', 'lidNear', 'lidRpm', 'lidInvalid', 'lidPkts', 'lidBad', 'lidFresh']
+      .forEach(id => lidSet(id, '–'));
+    lidDraw(null, maxMm);
+  }
+  // Back off when it is not there: a missing daemon should cost one request
+  // every few seconds, not five.
+  setTimeout(pollLidar, lidFailed > 2 ? 5000 : 200);
+}
+
+document.getElementById('lidSrc').onchange = e =>
+  fetch('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({lidar_src: e.target.value})})
+    .catch(() => toast('update failed'));
+document.getElementById('lidMax').onchange = e => {
+  const v = parseInt(e.target.value, 10);
+  if (!(v >= 200 && v <= 16000)) { toast('lidar_max_mm: 200 to 16000'); return; }
+  fetch('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({lidar_max_mm: v})})
+    .catch(() => toast('update failed'));
+};
+document.getElementById('lidStart').addEventListener('click', () => lidControl('start'));
+document.getElementById('lidStop').addEventListener('click', () => lidControl('stop'));
 
 // ---------- init ----------
 (async () => {
@@ -787,6 +1192,8 @@ async function pollFollow() {
     document.getElementById('showTrails').checked = c.show_trails;
     document.getElementById('confirmedOnly').checked = c.confirmed_only;
     document.getElementById('showRoi').checked = c.show_roi;
+    if (c.lidar_src) document.getElementById('lidSrc').value = c.lidar_src;
+    if (c.lidar_max_mm) document.getElementById('lidMax').value = c.lidar_max_mm;
     selected = new Set((c.tracked_classes.length ? c.tracked_classes : COCO)
                         .map(n => COCO.indexOf(n)).filter(i => i >= 0));
     (c.cameras || []).forEach(cam => { detect[cam.index] = !!cam.detect; });
@@ -796,6 +1203,7 @@ async function pollFollow() {
   renderChips();
   poll();
   pollFollow();
+  pollLidar();
 })();
 </script>
 </body>

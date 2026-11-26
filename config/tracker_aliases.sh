@@ -72,6 +72,11 @@ alias htkeys="python3 $HT_DIR/tools/install_keybindings.py"  #: install the vsco
 alias htdb="sqlite3 $HT_DIR/events.db"             #: open the event database
 alias htsnaps="ls -lt $HT_DIR/snapshots 2>/dev/null | head -20"  #: newest snapshots
 
+#:: Pi services
+# Every daemon this Pi runs, across all three repos, on one screen.
+alias psvc="python3 $HT_DIR/tools/pisvc.py"            #: service console — status and restart
+alias psvcs="python3 $HT_DIR/tools/pisvc.py --once"    #: one plain table, for a pipe
+
 #:: Robot Link (Bone link)
 # robot-linkd lives in ~/robot-link (rsynced from the Mac), not in this repo;
 # its aliases are here so they sit in the same menu. The Bone has the same

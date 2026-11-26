@@ -270,14 +270,22 @@ Reboot after editing.
 
 # Install the tracker
 
-```bash
-cd ~
-git clone https://github.com/lusher00/hailo-tracker.git
-cd hailo-tracker
+Git lives on the Mac; the Pi gets an rsynced copy. From the Mac, run the VS Code
+task **pi: sync** (⌃⌘S) -- see the README's *Developing from the Mac* -- then on
+the Pi:
 
+```bash
+cd ~/hailo-tracker
 ./download_model.sh
 ./install.sh
 ```
+
+(For a Pi with no Mac in the loop, `git clone https://github.com/lusher00/hailo-tracker.git`
+works the same; just do not mix the two on one Pi.)
+
+To have the tracker drive the robot, install robot-link's `robot-linkd` on the Pi
+as well (robot-link's `docs/DEPLOYMENT.md`) and read the README's *Following*
+section.
 
 Open `http://<pi-ip>:8080`.
 

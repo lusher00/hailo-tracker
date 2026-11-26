@@ -107,12 +107,16 @@ def main():
     bindir = os.path.join(workdir, "bin")
     os.makedirs(bindir)
 
-    # Shim rpicam-vid onto PATH
-    shim = os.path.join(bindir, "rpicam-vid")
-    with open(shim, "w") as fh:
-        fh.write("#!/bin/sh\nexec %s %s \"$@\"\n"
-                 % (sys.executable, os.path.join(HERE, "fake_rpicam_vid.py")))
-    os.chmod(shim, 0o755)
+    # Shim the camera tools onto PATH. All three, not just rpicam-vid:
+    # detect_cameras() asks rpicam-hello first, and on a real Pi that is the
+    # real one -- the test would enumerate the physical cameras (whatever is on
+    # each port) instead of the fake pair, and fail on hardware it never uses.
+    for tool in ("rpicam-vid", "rpicam-hello", "libcamera-hello"):
+        shim = os.path.join(bindir, tool)
+        with open(shim, "w") as fh:
+            fh.write("#!/bin/sh\nexec %s %s \"$@\"\n"
+                     % (sys.executable, os.path.join(HERE, "fake_rpicam_vid.py")))
+        os.chmod(shim, 0o755)
 
     # Shim hailo_platform onto PYTHONPATH
     shutil.copy(os.path.join(HERE, "fake_hailo_platform.py"),
@@ -164,6 +168,29 @@ def main():
             _threading.Thread(target=_link_conn, args=(conn,), daemon=True).start()
     _threading.Thread(target=_link_serve, daemon=True).start()
 
+    # Stand-in for the LDS-006 daemon: one return dead ahead at 1.5 m. Counts
+    # requests, so the test can see the overlay only polls while it is on.
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    lidar_hits = []
+
+    class _LidarHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            lidar_hits.append(time.monotonic())
+            d = [0] * 360
+            d[0] = 1500
+            body = json.dumps({"dist": d, "dist_med": d}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    lidar_srv = ThreadingHTTPServer(("127.0.0.1", 0), _LidarHandler)
+    _threading.Thread(target=lidar_srv.serve_forever, daemon=True).start()
+
     env = dict(os.environ)
     env["PATH"] = bindir + os.pathsep + env["PATH"]
     env["PYTHONPATH"] = workdir + os.pathsep + ROOT + os.pathsep + env.get("PYTHONPATH", "")
@@ -187,6 +214,11 @@ def main():
         "FOLLOW_CAMERA": "0",
         "ROBOT_LINK_SOCKET": link_path,
         "FOLLOW_STATE_FILE": os.path.join(workdir, "follow.json"),
+        # Per-camera settings saved from the UI. Default is the project root,
+        # which on the Pi is the live cameras.json -- keep the test out of it.
+        "CAMERAS_STATE": os.path.join(workdir, "cameras.json"),
+        "LIDAR_URL": f"http://127.0.0.1:{lidar_srv.server_address[1]}/scan",
+        "LIDAR_POLL_HZ": "10",
     })
 
     # Seed the event database with the pre-multi-camera schema and a row.
@@ -340,6 +372,50 @@ def main():
         check("an unknown effect is rejected, not applied",
               {c["index"]: c for c in cams_now}[1]["effect"] == "none")
 
+        # ---------------- lidar overlay ----------------
+        print("\nLidar overlay")
+        by = {c["index"]: c for c in cams_now}
+        check("lidar_overlay is off by default", not by[0]["lidar_overlay"]
+              and not by[1]["lidar_overlay"])
+        check("cam1 defaults to lidar_yaw 180 (rear), cam0 to 0",
+              by[1]["lidar_yaw"] == 180.0 and by[0]["lidar_yaw"] == 0.0,
+              f"{by[0]['lidar_yaw']} / {by[1]['lidar_yaw']}")
+        n0 = len(lidar_hits)
+        time.sleep(1.0)
+        check("lidar daemon is not polled while every overlay is off",
+              len(lidar_hits) == n0, f"{len(lidar_hits) - n0} requests")
+
+        _, before0 = get_json("/stats/0")
+        status, res = post_json("/api/config", {"cameras": {"0": {
+            "lidar_overlay": True, "hfov": 90, "lidar_up_mm": 0}}})
+        check("POST lidar_overlay + geometry accepted",
+              {"cam0.lidar_overlay", "cam0.hfov"} <= set(res["changed"]), str(res["changed"]))
+        time.sleep(1.5)
+        check("lidar daemon is polled once an overlay is on", len(lidar_hits) > n0 + 3,
+              f"{len(lidar_hits) - n0} requests")
+        _, after0 = get_json("/stats/0")
+        check("capture was not restarted for a lidar setting",
+              after0["capture_errors"] == before0["capture_errors"] and after0["healthy"])
+
+        status, res = post_json("/api/config", {"cameras": {"0": {"hfov": 500}}})
+        _, cfg = get_json("/api/config")
+        c0 = {c["index"]: c for c in cfg["cameras"]}[0]
+        check("an impossible hfov is rejected", c0["hfov"] == 90.0, str(c0["hfov"]))
+        status, res = post_json("/api/config", {"lidar_src": "dist", "lidar_max_mm": 3000})
+        check("lidar_src / lidar_max_mm accepted",
+              res["config"]["lidar_src"] == "dist" and res["config"]["lidar_max_mm"] == 3000)
+        status, res = post_json("/api/config", {"lidar_src": "bogus", "lidar_max_mm": 5})
+        check("bad lidar_src / lidar_max_mm rejected",
+              res["config"]["lidar_src"] == "dist" and res["config"]["lidar_max_mm"] == 3000)
+
+        post_json("/api/config", {"cameras": {"0": {"lidar_overlay": False, "hfov": 66}},
+                                  "lidar_src": "dist_med", "lidar_max_mm": 5000})
+        time.sleep(1.5)
+        n1 = len(lidar_hits)
+        time.sleep(1.0)
+        check("polling stops when the overlay is turned off", len(lidar_hits) == n1,
+              f"{len(lidar_hits) - n1} requests")
+
         # ---------------- detection + tracking ----------------
         print("\nDetection and tracking")
         status, tracks = get_json("/tracks")
@@ -399,6 +475,16 @@ def main():
               len(drive_cmds) == n and drive_cmds and drive_cmds[-1]["x"] == 0
               and drive_cmds[-1]["y"] == 0, f"{len(drive_cmds) - n} more, last {drive_cmds[-1:]}")
 
+        # Choosing a Follow camera that is stream-only turns its detection on.
+        status, res = post_json("/api/follow", {"camera": 1, "enabled": True})
+        time.sleep(0.3)
+        status, st1 = get_json("/stats/1")
+        check("picking cam1 as the Follow camera turns its detection on",
+              st1.get("detect") is True, str(st1.get("detect")))
+        post_json("/api/follow", {"camera": 0, "enabled": False})
+        post_json("/api/config", {"cameras": {"1": {"detect": False}}})
+        time.sleep(0.5)
+
         # IDs must survive across frames, not churn every frame
         ids_before = {t["class"]: t["id"] for t in tracks}
         time.sleep(3)
@@ -450,6 +536,18 @@ def main():
         _, st0b = get_json("/stats/0")
         check("camera 0 keeps running while camera 1 infers",
               st0b["healthy"] and st0b["fps"] > 1.0, f"fps={st0b['fps']}")
+
+        _, st = get_json("/stats")
+        npu = st.get("npu") or {}
+        check("/stats reports the NPU split", npu.get("mode") in ("scan", "focus")
+              and set(npu.get("shares", {})) == {"0", "1"}, str(npu))
+        check("a ranked class in view puts the NPU in focus mode",
+              npu.get("mode") == "focus" and npu.get("target") is not None
+              and npu["shares"].get(str(npu["focus_camera"])) == 0.8,
+              str(npu.get("target")))
+        check("both detecting cameras get inferences",
+              st0b["detect_fps"] > 0 and st1b["detect_fps"] > 0,
+              f"cam0={st0b['detect_fps']} cam1={st1b['detect_fps']} det/s")
 
         _, all_tracks = get_json("/tracks")
         seen = sorted({t.get("camera") for t in all_tracks})

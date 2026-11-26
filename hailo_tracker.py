@@ -32,8 +32,8 @@ import select
 import csv
 import io
 import json
+import math
 import time
-import queue
 import signal
 import socket
 import argparse
@@ -58,7 +58,10 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from tracker import Tracker
 from events import EventLog, SnapshotStore, Webhook
 from follow import Follower, FollowConfig
+from scheduler import NpuScheduler
+import lidar_overlay
 import webui
+import services
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -117,6 +120,14 @@ TRACKED_CLASSES = [c.strip().lower() for c in _env("TRACKED_CLASSES", "").split(
 # unless you're running a heavier model and would rather have smooth video than
 # a detection on every single frame.
 INFER_EVERY_N = max(1, _env("INFER_EVERY_N", 1, int))
+
+# One NPU, several cameras. While nothing is detected, inferences are split
+# evenly across the detecting cameras (50/50 with two). Once a camera holds a
+# confirmed track in the Follow class ranking, that camera gets this share and
+# the others split what is left, so they are still being scanned. See
+# scheduler.py. The split only bites when the NPU is the bottleneck: a camera
+# with no new frame never holds the NPU up.
+NPU_FOCUS_SHARE = min(max(_env("NPU_FOCUS_SHARE", 0.8, float), 0.0), 1.0)
 
 # Ignore boxes smaller than this fraction of the frame — kills the speckle of
 # tiny false positives on textured backgrounds.
@@ -187,7 +198,24 @@ _CAM_DEFAULTS = {
     "rotate":        (0, int),              # 0|90|180|270
     "infer_every_n": (INFER_EVERY_N, int),
     "detect":        (True, bool),          # run the NPU on this camera
+    # Lidar scan drawn into the picture (lidar_overlay.py). The rest is where
+    # the scanner sits relative to this camera, so the dots land on the
+    # things they measured. None of it touches capture: changes apply on the
+    # next frame. hfov is the horizontal field of view of the frame as
+    # streamed; 66 is the standard IMX708 module, the HQ camera (IMX477)
+    # depends on its lens.
+    "lidar_overlay": (False, bool),
+    "hfov":          (66.0, float),         # degrees
+    "lidar_yaw":     (0.0, float),          # scan angle on this camera's axis
+    "lidar_fwd_mm":  (0.0, float),          # scanner ahead of the lens
+    "lidar_right_mm": (0.0, float),         # scanner right of the lens
+    "lidar_up_mm":   (0.0, float),          # scan plane above the lens
+    "cam_tilt":      (0.0, float),          # degrees, + = camera looks down
 }
+
+# The per-camera keys lidar_overlay.project() reads.
+LIDAR_GEO_KEYS = ("hfov", "lidar_yaw", "lidar_fwd_mm", "lidar_right_mm",
+                  "lidar_up_mm", "cam_tilt")
 
 # Pre-multi-camera variable names, still honoured for camera 0.
 _CAM0_ALIASES = {
@@ -203,7 +231,10 @@ _CAM0_ALIASES = {
 # which is right for exposure and framerate and wrong for orientation: how one
 # module is bolted in says nothing about the other. Set CAM1_HFLIP/CAM1_VFLIP if
 # the second one is inverted too.
-_CAM_SECONDARY_DEFAULTS = {"detect": False, "hflip": False, "vflip": False}
+# lidar_yaw: on the balance bot cam1 faces the rear. Lidar mounting, like
+# orientation, is per module and must not be inherited from camera 0.
+_CAM_SECONDARY_DEFAULTS = {"detect": False, "hflip": False, "vflip": False,
+                           "lidar_yaw": 180.0}
 
 # Sensors with no focus actuator. Handing --autofocus-mode to rpicam-vid on one
 # of these makes it exit immediately, which would otherwise surface as an
@@ -361,6 +392,23 @@ class CameraConfig:
             return v
         if key == "infer_every_n":
             return max(1, int(value))
+        if key == "hfov":
+            v = float(value)
+            if not 1.0 <= v <= 179.0:
+                raise ValueError(key)
+            return v
+        if key == "lidar_yaw":
+            return float(value) % 360.0
+        if key == "cam_tilt":
+            v = float(value)
+            if not -89.0 <= v <= 89.0:
+                raise ValueError(key)
+            return v
+        if cast is float:
+            v = float(value)
+            if not math.isfinite(v):
+                raise ValueError(key)
+            return v
         if cast is bool:
             return bool(value)
         if cast is str:
@@ -496,6 +544,50 @@ def build_camera_configs(spec=None):
     return configs
 
 
+# Per-camera settings changed from the web UI (resolution, exposure, detect,
+# ...) are written here and reapplied on the next start, on top of the env
+# defaults. Delete the file to go back to the env values.
+CAMERAS_STATE = _env("CAMERAS_STATE", os.path.join(HERE, "cameras.json"))
+
+
+def load_camera_state(configs, path=CAMERAS_STATE):
+    """Apply the saved per-camera overrides to freshly built configs."""
+    try:
+        with open(path) as fh:
+            saved = json.load(fh)
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as e:
+        log(f"[WARN] {path}: {e} — ignoring saved camera settings")
+        return
+    if not isinstance(saved, dict):
+        return
+    for cfg in configs:
+        data = saved.get(str(cfg.index))
+        if not isinstance(data, dict):
+            continue
+        changed, _restart = cfg.apply_runtime(data)
+        if changed:
+            log(f"[{cfg.name}] restored from {os.path.basename(path)}: "
+                f"{', '.join(sorted(changed))}")
+
+
+def save_camera_state(cams, path=CAMERAS_STATE):
+    """Write every camera's current settings (all _CAM_DEFAULTS keys)."""
+    data = {}
+    for cam in cams.values():
+        d = {key: getattr(cam.cfg, key) for key in _CAM_DEFAULTS}
+        d["detect"] = bool(cam.detect)
+        data[str(cam.index)] = d
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w") as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, path)
+    except OSError as e:
+        log(f"[WARN] could not write {path}: {e}")
+
+
 # ---------- output ----------
 JPEG_QUALITY   = _env("JPEG_QUALITY", 85, int)
 SHOW_HUD       = _env("SHOW_HUD", True, bool)
@@ -505,6 +597,17 @@ SHOW_TRAILS    = _env("SHOW_TRAILS", False, bool)
 SHOW_ROI       = _env("SHOW_ROI", False, bool)
 CONFIRMED_ONLY = _env("CONFIRMED_ONLY", True, bool)
 STREAM_MAX_FPS = _env("STREAM_MAX_FPS", 0, float)   # 0 = as fast as frames arrive
+
+# ---------- lidar overlay ----------
+# The LDS-006 daemon (lds006-lidar-utils) on this Pi. Polled only while a
+# camera has lidar_overlay on.
+LIDAR_URL     = _env("LIDAR_URL", "http://127.0.0.1:8081/scan")
+LIDAR_POLL_HZ = _env("LIDAR_POLL_HZ", 5.0, float)
+# dist_med = per-bin median over the last few revolutions (steady, ~0.5 s
+# behind a moving object); dist = the latest revolution, raw and speckly.
+LIDAR_SRC     = _env("LIDAR_SRC", "dist_med")
+LIDAR_MAX_MM  = _env("LIDAR_MAX_MM", 5000, int)   # farther returns not drawn
+LIDAR_SOURCES = ("dist_med", "dist")
 
 # ---------- region of interest ----------
 # Normalised polygon, JSON: ROI_POLYGON='[[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]]'
@@ -596,6 +699,8 @@ class Settings:
         self.show_roi = SHOW_ROI
         self.confirmed_only = CONFIRMED_ONLY
         self.jpeg_quality = JPEG_QUALITY
+        self.lidar_src = LIDAR_SRC if LIDAR_SRC in LIDAR_SOURCES else "dist_med"
+        self.lidar_max_mm = LIDAR_MAX_MM
 
     def snapshot(self):
         with self._lock:
@@ -610,6 +715,8 @@ class Settings:
                 "show_roi": self.show_roi,
                 "confirmed_only": self.confirmed_only,
                 "jpeg_quality": self.jpeg_quality,
+                "lidar_src": self.lidar_src,
+                "lidar_max_mm": self.lidar_max_mm,
             }
 
     def apply(self, data):
@@ -635,7 +742,22 @@ class Settings:
                 if 10 <= q <= 100:
                     self.jpeg_quality = q
                     changed.append("jpeg_quality")
+            if "lidar_src" in data and data["lidar_src"] in LIDAR_SOURCES:
+                self.lidar_src = data["lidar_src"]
+                changed.append("lidar_src")
+            if "lidar_max_mm" in data:
+                try:
+                    v = int(float(data["lidar_max_mm"]))
+                except (TypeError, ValueError):
+                    v = 0
+                if 200 <= v <= 16000:
+                    self.lidar_max_mm = v
+                    changed.append("lidar_max_mm")
         return changed
+
+    def lidar_opts(self):
+        with self._lock:
+            return self.lidar_src, self.lidar_max_mm
 
     # Cheap reads for the hot path
     def draw_opts(self):
@@ -666,16 +788,36 @@ class Stats:
         self.last_frame_at = 0.0
         self._frame_times = deque(maxlen=90)
         self._infer_times = deque(maxlen=90)
+        self._infer_at = deque(maxlen=90)
         self._encode_times = deque(maxlen=90)
         self.class_counts = defaultdict(int)
 
-    def frame(self, infer_s):
+    def frame(self):
         with self._lock:
             now = time.time()
             self.frames += 1
             self.last_frame_at = now
             self._frame_times.append(now)
-            self._infer_times.append(infer_s)
+
+    def infer(self, sec):
+        with self._lock:
+            self._infer_times.append(sec)
+            self._infer_at.append(time.time())
+
+    def clear_infer(self):
+        with self._lock:
+            self._infer_times.clear()
+            self._infer_at.clear()
+
+    def detect_fps(self):
+        """Inferences per second on this camera, over the recent window."""
+        with self._lock:
+            if len(self._infer_at) < 2:
+                return 0.0
+            if time.time() - self._infer_at[-1] > 2.0:
+                return 0.0          # stopped
+            span = self._infer_at[-1] - self._infer_at[0]
+            return (len(self._infer_at) - 1) / span if span > 0 else 0.0
 
     def encode(self, sec):
         with self._lock:
@@ -749,6 +891,8 @@ class FramePublisher:
 CAMS = {}
 STARTED_AT = time.time()
 _shutdown = threading.Event()
+# Guards every camera's render -> NPU frame slot; npu_loop waits on it.
+_npu_cv = threading.Condition()
 
 
 # ============================================================
@@ -1046,12 +1190,13 @@ def draw_follow(frame, info, tracks):
     cv2.putText(frame, text, (tx, h - 20), FONT, 0.5, colour, 1, cv2.LINE_AA)
 
 
-def draw_hud(frame, stats, live_count, label=None, detecting=True):
+def draw_hud(frame, stats, live_count, label=None, detecting=True, focus=False):
     bits = []
     if label:
-        bits.append(label)
+        bits.append(label + (" [focus]" if focus else ""))
     bits.append(f"{stats.fps():4.1f} fps")
     if detecting:
+        bits.append(f"{stats.detect_fps():4.1f} det/s")
         bits.append(f"{stats.infer_ms():4.1f} ms")
         bits.append(f"{live_count} obj")
     else:
@@ -1081,6 +1226,8 @@ HOOK = Webhook(WEBHOOK_URL)
 # Target following -> drive commands for the Bone via robot-linkd. Off until
 # enabled (FOLLOW_ENABLED=1 or POST /api/follow); the Bone gates it again.
 FOLLOW = Follower(FollowConfig.from_env(_env, os.path.join(HERE, "follow.json")), log=log)
+SCHED = NpuScheduler(NPU_FOCUS_SHARE, rank=lambda name: FOLLOW.cfg.rank(name), log=log)
+LIDAR = lidar_overlay.LidarFeed(LIDAR_URL, LIDAR_POLL_HZ, log=log)
 
 
 class _FakeTrack:
@@ -1123,7 +1270,19 @@ class CameraPipeline:
         self.detect = bool(cfg.detect)
         self.stats = Stats()
         self.publisher = FramePublisher()
-        self.queue = queue.Queue(maxsize=2)
+        # capture -> render: the newest undecoded JPEG, and the newest finished
+        # inference, both guarded by _cv. One slot each, never a queue: a
+        # frame that has been superseded is not worth showing late.
+        self._cv = threading.Condition()
+        self._jpeg = None
+        self._jpeg_seq = 0
+        self._result = None
+        # render -> NPU: the newest decoded frame, guarded by the global _npu_cv.
+        self._npu_frame = None
+        self._npu_seq = 0
+        self._npu_taken = 0
+        self._fake_tracks = []
+        self._hits = []
         self.tracker = Tracker(iou_threshold=TRACK_IOU,
                                max_misses=TRACK_MAX_MISSES,
                                min_hits=TRACK_MIN_HITS,
@@ -1135,6 +1294,9 @@ class CameraPipeline:
         self._reconfigure = threading.Event()
         self._proc = None
         self._proc_lock = threading.Lock()
+        # Size of the last frame that actually went out, after rotation. This
+        # is what the stream is, as opposed to what rpicam-vid was asked for.
+        self.frame_size = None
 
     def __repr__(self):
         return f"<CameraPipeline {self.name} {self.cfg.describe()}>"
@@ -1156,6 +1318,7 @@ class CameraPipeline:
         keeps the gap to about a second, and only this camera is touched.
         """
         self._reconfigure.set()
+        self.frame_size = None
         with self._proc_lock:
             proc = self._proc
         if proc is not None and proc.poll() is None:
@@ -1171,6 +1334,10 @@ class CameraPipeline:
             return False
         self.detect = enabled
         self.cfg.detect = enabled
+        if not enabled:
+            with _npu_cv:
+                self._npu_frame = None
+            self.stats.clear_infer()
         log(f"[{self.name}] detection {'on' if enabled else 'off'}")
         return True
 
@@ -1211,21 +1378,28 @@ class CameraPipeline:
             log(f"[{self.name}]   {line}")
 
     def capture_loop(self):
-        """rpicam-vid -> decode -> NPU -> self.queue.
+        """rpicam-vid -> newest complete JPEG in self._jpeg.
+
+        This thread does nothing but read. Decoding, drawing and inference all
+        happen on other threads, so the pipe from rpicam-vid is drained the
+        moment data arrives and a frame is never left waiting behind the NPU.
+
+        Before this split, decode and inference ran here, inline. On a camera
+        with detection on, every inference was time this thread was not
+        reading; the pipe (64 KB) filled, rpicam-vid blocked on its write, and
+        the frames piled up inside rpicam-vid where the drain-to-newest logic
+        below could not throw them away. A stream-only camera never blocked,
+        which is why cam1 ran with less latency than cam0.
 
         Wrapped so a camera hiccup restarts this camera's pipeline with backoff
         instead of killing the thread and leaving a live page serving a frozen
         image. One camera restarting does not disturb the other.
         """
         backoff = 1.0
-        frame_index = 0
-        last_raw = None
 
         while not _shutdown.is_set():
             proc = None
             try:
-                # Re-read per-restart: a reconfigure may have changed any of it.
-                rotate = self.cfg.rotate_flag
                 cmd = self.cfg.rpicam_cmd()
                 log(f"[{self.name}] {' '.join(cmd)}")
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
@@ -1272,14 +1446,8 @@ class CameraPipeline:
                         continue
                     buf += chunk
 
-                    # Drain to the NEWEST complete JPEG sitting in the buffer.
-                    #
-                    # rpicam-vid never stops producing. If decode + inference
-                    # ever falls behind — and with two cameras sharing one NPU
-                    # it will, briefly — taking the oldest frame each pass means
-                    # rendering an ever-growing backlog of stale video that
-                    # never catches up. Anything older than the last complete
-                    # frame is worthless, so throw it away.
+                    # Keep only the NEWEST complete JPEG in the buffer. Anything
+                    # older than the last complete frame is worthless.
                     jpg = None
                     stale = 0
                     while True:
@@ -1305,43 +1473,16 @@ class CameraPipeline:
                         if stalled:
                             log(f"[{self.name}] frames arrived after all")
 
+                    with self._cv:
+                        if self._jpeg is not None:
+                            stale += 1      # render never got to the last one
+                        self._jpeg = jpg
+                        self._jpeg_seq += 1
+                        self._cv.notify_all()
+
                     if stale:
                         with self.stats._lock:
                             self.stats.dropped += stale
-
-                    frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
-                    if frame is None:
-                        continue
-                    if rotate is not None:
-                        frame = cv2.rotate(frame, rotate)
-
-                    frame_index += 1
-                    infer_s = 0.0
-
-                    if not self.detect:
-                        # Stream only. Drop whatever the last inference said so
-                        # stale boxes can't outlive the switch.
-                        last_raw = None
-                    elif frame_index % self.cfg.infer_every_n == 0:
-                        nn_frame, scale, pad_x, pad_y = letterbox(frame)
-                        t0 = time.perf_counter()
-                        raw = run_inference(nn_frame)
-                        infer_s = time.perf_counter() - t0
-                        last_raw = (raw, scale, pad_x, pad_y)
-
-                    self.stats.frame(infer_s)
-
-                    if self.detect and last_raw is None:
-                        continue        # nothing to draw until the first inference
-
-                    if self.queue.full():
-                        with self.stats._lock:
-                            self.stats.dropped += 1
-                        try:
-                            self.queue.get_nowait()     # drop stale, keep latest
-                        except queue.Empty:
-                            pass
-                    self.queue.put((frame, last_raw))
 
             except Exception as e:
                 # A reconfigure kills rpicam-vid on purpose; the read failing
@@ -1372,89 +1513,186 @@ class CameraPipeline:
                             pass
 
     # ------------------------------------------------------------------
+    # NPU HAND-OFF (called from npu_loop)
+    # ------------------------------------------------------------------
+
+    def _offer_npu(self, frame):
+        """Make this decoded frame the one the NPU takes next from this camera."""
+        with _npu_cv:
+            self._npu_frame = frame
+            self._npu_seq += 1
+            _npu_cv.notify_all()
+
+    def npu_ready(self):
+        """Caller holds _npu_cv."""
+        return (self.detect and self._npu_frame is not None and
+                self._npu_seq - self._npu_taken >= self.cfg.infer_every_n)
+
+    def take_npu_frame(self):
+        """Caller holds _npu_cv."""
+        frame, self._npu_frame = self._npu_frame, None
+        self._npu_taken = self._npu_seq
+        return frame
+
+    def post_result(self, payload, frame_shape, infer_s):
+        """A finished inference. The render thread applies it straight away,
+        without waiting for the next frame to arrive."""
+        self.stats.infer(infer_s)
+        with self._cv:
+            self._result = (payload, frame_shape)
+            self._cv.notify_all()
+
+    def hits(self):
+        """Confirmed tracks as (class_name, id, box_area), for NPU focus."""
+        with self._live_lock:
+            return list(self._hits)
+
+    # ------------------------------------------------------------------
     # RENDER
     # ------------------------------------------------------------------
 
+    def _apply_result(self, result, conf_thresh, tracked_ids):
+        """Detections -> tracker -> events and Follow. Runs once per inference."""
+        (raw, scale, pad_x, pad_y), shape = result
+        h, w = shape[:2]
+        dets = parse_detections(raw, scale, pad_x, pad_y, w, h,
+                                conf_thresh, tracked_ids)
+        poly_px = roi_pixels(w, h)
+        if poly_px is not None:
+            dets = [d for d in dets
+                    if in_roi((d[2][0] + d[2][2]) / 2,
+                              (d[2][1] + d[2][3]) / 2, poly_px)]
+
+        if TRACK_ENABLED:
+            tracks = self.tracker.update(dets)
+            self._handle_track_events(tracks)
+            FOLLOW.update(self.index, tracks, w, h)
+            hits = [(t.class_name, t.id, t.area) for t in tracks if t.confirmed]
+        else:
+            self._fake_tracks = [_FakeTrack(cid, name, box, conf)
+                                 for cid, name, box, conf in dets]
+            hits = [(t.class_name, 0, (t.box[2] - t.box[0]) * (t.box[3] - t.box[1]))
+                    for t in self._fake_tracks]
+        with self._live_lock:
+            self._hits = hits
+
+    def _retire_tracks(self):
+        """Detection is off. Close out whatever the tracker is holding so the
+        event log does not leave those rows open forever."""
+        if self.tracker.tracks:
+            self.tracker.reset()
+            for t in self.tracker.drain_finished():
+                EVENTS.track_ended(t, camera=self.index)
+        self._fake_tracks = []
+        with self._live_lock:
+            self._hits = []
+
     def render_loop(self):
+        """Newest JPEG -> decode -> (hand to NPU) -> draw -> encode -> publish.
+
+        Every frame from the camera is drawn and published whether or not the
+        NPU looks at it; boxes come from the most recent inference for this
+        camera. Video latency is capture + decode + encode and does not depend
+        on how busy the NPU is.
+        """
+        seen = 0
         while not _shutdown.is_set():
-            try:
-                frame, payload = self.queue.get(timeout=2.0)
-            except queue.Empty:
-                continue
+            with self._cv:
+                self._cv.wait_for(lambda: self._jpeg_seq != seen or
+                                  self._result is not None or _shutdown.is_set(),
+                                  timeout=2.0)
+                jpg = None
+                if self._jpeg_seq != seen:
+                    seen = self._jpeg_seq
+                    jpg, self._jpeg = self._jpeg, None
+                result, self._result = self._result, None
 
-            h, w = frame.shape[:2]
             conf_thresh, tracked_ids = SETTINGS.detect_opts()
-            (show_labels, show_ids, show_trails,
-             show_hud, show_roi, confirmed_only, quality) = SETTINGS.draw_opts()
 
-            poly_px = roi_pixels(w, h)
+            if result is not None and self.detect:
+                self._apply_result(result, conf_thresh, tracked_ids)
 
-            if payload is None:
-                # Detection is off for this camera. Retire anything the tracker
-                # is still holding so the event log closes those rows out
-                # instead of leaving them open forever.
-                if self.tracker.tracks:
-                    self.tracker.reset()
-                    for t in self.tracker.drain_finished():
-                        EVENTS.track_ended(t, camera=self.index)
-                visible = []
-            else:
-                raw, scale, pad_x, pad_y = payload
-                dets = parse_detections(raw, scale, pad_x, pad_y, w, h,
-                                        conf_thresh, tracked_ids)
-
-                if poly_px is not None:
-                    dets = [d for d in dets
-                            if in_roi((d[2][0] + d[2][2]) / 2,
-                                      (d[2][1] + d[2][3]) / 2, poly_px)]
-
-                if TRACK_ENABLED:
-                    tracks = self.tracker.update(dets)
-                    visible = [t for t in tracks
-                               if (t.confirmed or not confirmed_only)]
-                    self._handle_track_events(tracks)
-                    FOLLOW.update(self.index, tracks, w, h)
-                else:
-                    # Tracking off: synthesise throwaway objects so drawing is
-                    # uniform.
-                    visible = [_FakeTrack(cid, name, box, conf)
-                               for cid, name, box, conf in dets]
-
-            effect = self.cfg.effect
-            if effect and effect != "none":
-                frame = apply_effect(frame, effect)
-
-            if show_roi and payload is not None:
-                draw_roi(frame, poly_px)
-
-            for t in visible:
-                draw_track(frame, t, show_labels, show_ids, show_trails)
-
-            follow = FOLLOW.overlay()
-            if follow["enabled"] and follow["camera"] == self.index and payload is not None:
-                draw_follow(frame, follow, visible)
-
-            if show_hud:
-                draw_hud(frame, self.stats, len(visible),
-                         label=self.name if len(CAMS) > 1 else None,
-                         detecting=self.detect)
-
-            t0 = time.perf_counter()
-            ok, jpg = cv2.imencode(".jpg", frame,
-                                   [int(cv2.IMWRITE_JPEG_QUALITY), quality])
-            self.stats.encode(time.perf_counter() - t0)
-            if not ok:
+            if jpg is None:
                 continue
 
-            data = jpg.tobytes()
-            self.publisher.publish(data)
+            frame = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+            if frame is None:
+                continue
+            rotate = self.cfg.rotate_flag
+            if rotate is not None:
+                frame = cv2.rotate(frame, rotate)
 
-            with self._live_lock:
-                self._live_tracks = [dict(t.to_dict(), camera=self.index)
-                                     for t in visible]
+            if self.detect:
+                # The NPU keeps a reference, so draw on a copy.
+                self._offer_npu(frame)
+                frame = frame.copy()
+            else:
+                self._retire_tracks()
 
-            if payload is not None and TRACK_ENABLED:
-                self._handle_snapshots(visible, data)
+            self.stats.frame()
+            self._draw_and_publish(frame)
+
+    def _draw_and_publish(self, frame):
+        h, w = frame.shape[:2]
+        self.frame_size = (w, h)
+        (show_labels, show_ids, show_trails,
+         show_hud, show_roi, confirmed_only, quality) = SETTINGS.draw_opts()
+        detecting = self.detect
+
+        if not detecting:
+            visible = []
+        elif TRACK_ENABLED:
+            visible = [t for t in self.tracker.tracks
+                       if (t.confirmed or not confirmed_only)]
+        else:
+            visible = list(self._fake_tracks)
+
+        effect = self.cfg.effect
+        if effect and effect != "none":
+            frame = apply_effect(frame, effect)
+
+        if show_roi and detecting:
+            draw_roi(frame, roi_pixels(w, h))
+
+        # Under the boxes, so a label is never hidden behind a dot.
+        LIDAR.want(any(c.cfg.lidar_overlay for c in list(CAMS.values())))
+        if self.cfg.lidar_overlay:
+            src, max_mm = SETTINGS.lidar_opts()
+            geo = {k: getattr(self.cfg, k) for k in LIDAR_GEO_KEYS}
+            try:
+                lidar_overlay.draw(frame, LIDAR, geo, src, max_mm)
+            except Exception as e:      # noqa: BLE001 — never take the stream down
+                log(f"[{self.name}] lidar overlay: {e}")
+
+        for t in visible:
+            draw_track(frame, t, show_labels, show_ids, show_trails)
+
+        follow = FOLLOW.overlay()
+        if follow["enabled"] and follow["camera"] == self.index and detecting:
+            draw_follow(frame, follow, visible)
+
+        if show_hud:
+            draw_hud(frame, self.stats, len(visible),
+                     label=self.name if len(CAMS) > 1 else None,
+                     detecting=detecting,
+                     focus=len(CAMS) > 1 and SCHED.focus == self.index)
+
+        t0 = time.perf_counter()
+        ok, jpg = cv2.imencode(".jpg", frame,
+                               [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        self.stats.encode(time.perf_counter() - t0)
+        if not ok:
+            return
+
+        data = jpg.tobytes()
+        self.publisher.publish(data)
+
+        with self._live_lock:
+            self._live_tracks = [dict(t.to_dict(), camera=self.index)
+                                 for t in visible]
+
+        if detecting and TRACK_ENABLED:
+            self._handle_snapshots(visible, data)
 
     # ------------------------------------------------------------------
     # EVENTS
@@ -1517,10 +1755,14 @@ class CameraPipeline:
             "sensor": self.cfg.sensor,
             "detect": self.detect,
             "resolution": f"{self.cfg.width}x{self.cfg.height}",
+            "frame": (f"{self.frame_size[0]}x{self.frame_size[1]}"
+                      if self.frame_size else ""),
             "framerate": self.cfg.framerate,
             "rotate": self.cfg.rotate,
             "infer_every_n": self.cfg.infer_every_n,
             "fps": round(s.fps(), 2),
+            "detect_fps": round(s.detect_fps(), 2),
+            "npu_focus": SCHED.focus == self.index,
             "inference_ms": round(s.infer_ms(), 2),
             "encode_ms": round(s.encode_ms(), 2),
             "frames": frames,
@@ -1544,15 +1786,48 @@ class CameraPipeline:
             pass
         # Wake any client blocked on wait_for so /video generators can exit.
         self.publisher.publish(self.publisher.latest() or b"")
+        with self._cv:
+            self._cv.notify_all()
 
 
 # ---------------- registry ----------------
+
+def npu_loop():
+    """The only caller of the NPU. Takes the newest frame from whichever
+    camera SCHED picks, runs it, and hands the result back to that camera."""
+    while not _shutdown.is_set():
+        try:
+            cams = list(CAMS.values())
+            detecting = [c.index for c in cams if c.detect]
+            SCHED.update_focus({c.index: c.hits() for c in cams if c.detect})
+            with _npu_cv:
+                ready = [c.index for c in cams if c.npu_ready()]
+                if not ready:
+                    _npu_cv.wait(0.2)
+                    continue
+                idx = SCHED.pick(ready, detecting)
+                if idx is None:
+                    _npu_cv.wait(0.2)
+                    continue
+                cam = CAMS[idx]
+                frame = cam.take_npu_frame()
+            nn_frame, scale, pad_x, pad_y = letterbox(frame)
+            t0 = time.perf_counter()
+            raw = run_inference(nn_frame)
+            cam.post_result((raw, scale, pad_x, pad_y), frame.shape,
+                            time.perf_counter() - t0)
+        except Exception as e:
+            log(f"[npu] {e}")
+            _shutdown.wait(0.5)
+
 
 def start_cameras(configs):
     for cfg in configs:
         CAMS[cfg.index] = CameraPipeline(cfg)
     for cam in CAMS.values():
         cam.start()
+    threading.Thread(target=npu_loop, daemon=True, name="npu").start()
+    LIDAR.start()       # idle until a camera turns lidar_overlay on
     return CAMS
 
 
@@ -1717,8 +1992,21 @@ def api_config():
     changed += _apply_camera_config(data.get("cameras"))
     if changed:
         log(f"[config] updated: {', '.join(sorted(set(changed)))}")
+        if any(k.startswith("cam") for k in changed):
+            save_camera_state(CAMS)
     return jsonify({"ok": True, "changed": sorted(set(changed)),
                     "config": _config_snapshot()})
+
+
+def _follow_camera_detects():
+    """Following needs detections, so the Follow camera always has detection
+    on while following is enabled -- picking cam1 in the Follow card must not
+    silently do nothing because cam1 was stream-only."""
+    cfg = FOLLOW.cfg
+    cam = CAMS.get(cfg.camera)
+    if cfg.enabled and cam is not None and cam.set_detect(True):
+        log(f"[follow] detection turned on for {cam.name} (the Follow camera)")
+        save_camera_state(CAMS)
 
 
 @app.route("/api/follow", methods=["GET", "POST"])
@@ -1728,7 +2016,44 @@ def api_follow():
     changed = FOLLOW.apply(request.get_json(silent=True) or {})
     if changed:
         log(f"[follow] updated: {', '.join(sorted(changed))}")
+    _follow_camera_detects()
     return jsonify({"ok": True, "changed": sorted(changed), "follow": FOLLOW.status()})
+
+
+@app.route("/api/services", methods=["GET", "POST", "OPTIONS"])
+def api_services():
+    """The Pi's daemons, for the bot dashboard's Pi box.
+
+    CORS-open because the dashboard that shows it is served from the BONE:
+    every useful caller here is cross-origin. What that exposes is the state
+    of three units and the three verbs that change them — the allowlist lives
+    in services.py, and the sudoers rule install.sh writes is scoped to the
+    same three, so this endpoint cannot be talked into touching anything else.
+    """
+    if request.method == "OPTIONS":
+        return ("", 204)
+    if request.method == "GET":
+        return jsonify({"ok": True, "board": services.board(),
+                        "services": services.status()})
+    body = request.get_json(silent=True) or {}
+    unit, action = str(body.get("unit", "")), str(body.get("action", ""))
+    ok, msg = services.control(unit, action)
+    log(f"[services] {action} {unit}: {'ok' if ok else msg}")
+    return jsonify({"ok": ok, "message": msg}), (200 if ok else 400)
+
+
+@app.after_request
+def _services_cors(resp):
+    # /video and /snapshot too: the bot dashboard (served from the Bone)
+    # samples the stream's pixels to detect a stalled feed, which the browser
+    # only allows on a CORS-cleared image.
+    # /api/config: the dashboard's lidar_overlay checkboxes read and set it.
+    if request.path.startswith(("/api/services", "/api/config", "/video", "/snapshot")):
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+        resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @app.route("/cameras")
@@ -1792,6 +2117,7 @@ def stats(index=None):
         "camera": ", ".join(f'{c["name"]} {c["resolution"]}@{c["framerate"]}'
                             for c in per_cam),
         "cameras": per_cam,
+        "npu": SCHED.status([c["index"] for c in detecting]),
         "webhook": {"sent": HOOK.sent, "failed": HOOK.failed} if HOOK.enabled else None,
     })
 
@@ -1847,6 +2173,10 @@ def metrics():
 
     series("hailo_fps", "Frames per second through the pipeline", "gauge", "fps")
     series("hailo_inference_ms", "Mean NPU inference time", "gauge", "inference_ms")
+    series("hailo_detect_fps", "Inferences per second on this camera", "gauge",
+           "detect_fps")
+    series("hailo_npu_focus", "1 when this camera has the NPU focus", "gauge",
+           "npu_focus", "{:d}")
     series("hailo_frames_total", "Frames processed", "counter", "frames", "{:d}")
     series("hailo_frames_dropped_total", "Frames dropped under backpressure",
            "counter", "dropped", "{:d}")
@@ -2032,9 +2362,11 @@ def main():
     signal.signal(signal.SIGINT, _shutdown_all)
 
     configs = build_camera_configs()
+    load_camera_state(configs)
     init_hailo()
     start_cameras(configs)
     FOLLOW.start()
+    _follow_camera_detects()
 
     cfg = SETTINGS.snapshot()
     tracking = ", ".join(cfg["tracked_classes"]) if cfg["tracked_classes"] else "all 80 classes"

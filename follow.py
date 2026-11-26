@@ -34,10 +34,12 @@ CLASS_GROUPS = {
                          "elephant", "bear", "zebra", "giraffe"}),
 }
 
-# Everything except "enabled" survives a restart: the robot never starts
-# following on its own after a reboot.
-PERSISTED = ("classes", "camera", "target_size", "steer_gain", "drive_gain",
-             "max_steer", "max_drive", "deadband", "ttl_ms", "lost_s")
+# Everything, "enabled" included, survives a restart. The Bone still gates
+# Pi drive on its own side (armed, Pi-drive gate open, stick centred), so a
+# restart with following enabled does not move the robot by itself.
+PERSISTED = ("enabled", "classes", "camera", "target_size", "steer_gain", "drive_gain",
+             "max_steer", "max_drive", "deadband", "ttl_ms", "lost_s", "lock_hold_s",
+             "announce", "announce_volume", "rear_cameras")
 
 
 @dataclass
@@ -54,6 +56,14 @@ class FollowConfig:
     rate_hz: float = 10.0
     ttl_ms: int = 300
     lost_s: float = 0.5           # no fresh detections for this long = no target
+    lock_hold_s: float = 1.5      # keep the locked target this long before a same-rank switch
+    announce: bool = True         # say the class name on the Pi speaker when a new target is locked
+    announce_volume: int = 100    # percent, 0..100, applied by robot-linkd per clip
+    # Cameras that look backward. A target seen by one of these is behind the
+    # robot, so steer and drive are both negated: "toward it" is reverse, and
+    # "right of frame" is the robot's left.
+    rear_cameras: tuple = ()
+    sound_dir: str = "/usr/local/share/robot-link/sounds"   # <class>.wav here is played instead of TTS
     socket_path: str = "/run/robot-link/pi.sock"
     state_file: str = ""          # where UI changes are saved ("" = don't)
 
@@ -74,6 +84,13 @@ class FollowConfig:
         c.rate_hz = env("FOLLOW_RATE_HZ", c.rate_hz, float)
         c.ttl_ms = env("FOLLOW_TTL_MS", c.ttl_ms, int)
         c.lost_s = env("FOLLOW_LOST_S", c.lost_s, float)
+        c.lock_hold_s = env("FOLLOW_LOCK_HOLD_S", c.lock_hold_s, float)
+        c.announce = env("FOLLOW_ANNOUNCE", c.announce, bool)
+        c.announce_volume = env("FOLLOW_ANNOUNCE_VOLUME", c.announce_volume, int)
+        raw = env("FOLLOW_REAR_CAMERAS", None)
+        if raw is not None:
+            c.rear_cameras = _cameras(raw)
+        c.sound_dir = env("FOLLOW_SOUND_DIR", c.sound_dir)
         c.socket_path = env("ROBOT_LINK_SOCKET", c.socket_path)
         c.state_file = env("FOLLOW_STATE_FILE", default_state_file)
         c.load_saved()
@@ -91,12 +108,17 @@ class FollowConfig:
             return
         for key in PERSISTED:
             if key in saved:
-                setattr(self, key, _classes(saved[key]) if key == "classes" else saved[key])
+                v = saved[key]
+                if key == "classes":
+                    v = _classes(v)
+                elif key == "rear_cameras":
+                    v = _cameras(v)
+                setattr(self, key, v)
 
     def save(self):
         if not self.state_file:
             return
-        data = {k: (list(v) if k == "classes" else v)
+        data = {k: (list(v) if k in ("classes", "rear_cameras") else v)
                 for k, v in asdict(self).items() if k in PERSISTED}
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
@@ -112,6 +134,10 @@ class FollowConfig:
         self.rate_hz = min(max(float(self.rate_hz), 1.0), 50.0)
         self.ttl_ms = min(max(int(self.ttl_ms), 50), 1000)
         self.lost_s = min(max(float(self.lost_s), 0.1), 5.0)
+        self.lock_hold_s = min(max(float(self.lock_hold_s), 0.0), 10.0)
+        self.announce = bool(self.announce)
+        self.announce_volume = min(max(int(round(float(self.announce_volume))), 0), 100)
+        self.rear_cameras = _cameras(self.rear_cameras)
         self.steer_gain = float(self.steer_gain)
         self.drive_gain = float(self.drive_gain)
 
@@ -128,6 +154,7 @@ class FollowConfig:
     def public(self):
         d = asdict(self)
         d["classes"] = list(self.classes)
+        d["rear_cameras"] = list(self.rear_cameras)
         return d
 
 
@@ -137,12 +164,36 @@ def _classes(value):
     return tuple(c.strip().lower() for c in value if str(c).strip())
 
 
+def _cameras(value):
+    """Camera indices from "1" / "0, 1" / [1] / (1,); blanks and junk dropped."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        value = value.split(",")
+    out = []
+    for v in value:
+        try:
+            out.append(int(str(v).strip()))
+        except ValueError:
+            continue
+    return tuple(sorted(set(out)))
+
+
 def _clamp(v, lim):
     return max(-lim, min(lim, v))
 
 
 def _deadband(v, band):
     return 0.0 if abs(v) < band else v
+
+
+def _center_x(box, frame_w):
+    """Box centre as a fraction of frame width, 0..1."""
+    return ((box[0] + box[2]) / 2.0) / float(frame_w)
+
+
+def _area_of(t):
+    return _area(t.box)
 
 
 def _area(box):
@@ -246,6 +297,10 @@ class Follower:
         self._stop = threading.Event()
         self._thread = None
         self.locked_id = None
+        self.locked_rank = None     # class rank of the locked track
+        self.locked_at = None       # clock() when the lock was last switched
+        self.last_cx = None         # frame-normalised x of the target's box centre, last seen
+        self.last_seen = None       # clock() of that sighting
         self.target = None          # dict describing the current target
         self.command = (0.0, 0.0)
         self.updated_at = None      # clock() of the last detection update
@@ -254,16 +309,24 @@ class Follower:
         self.link = None            # last robot-linkd status, None = no answer
         self.link_polled_at = None
         self.sending = False        # were commands going out at the last tick?
+        # Why there is (or is not) a target: what the last update saw, per camera.
+        self.seen = {}              # camera -> {"at", "tracks", "confirmed", "matching", "classes"}
         self._was_enabled = False
 
     # -- called from the camera render loop, once per processed frame --------
     def update(self, camera, tracks, frame_w, frame_h):
         cfg = self.cfg
-        if camera != cfg.camera or not cfg.enabled:
-            return
-        ranked = [(cfg.rank(t.class_name), t) for t in tracks if t.confirmed]
+        confirmed = [t for t in tracks if t.confirmed]
+        ranked = [(cfg.rank(t.class_name), t) for t in confirmed]
         ranked = [(r, t) for r, t in ranked if r is not None]
         with self._lock:
+            self.seen[camera] = {"at": self.clock(), "tracks": len(tracks),
+                                 "confirmed": len(confirmed), "matching": len(ranked),
+                                 "classes": sorted({t.class_name for t in confirmed})}
+        if camera != cfg.camera or not cfg.enabled:
+            return
+        with self._lock:
+            now = self.clock()
             chosen = None
             if ranked:
                 best = min(r for r, _ in ranked)
@@ -272,20 +335,57 @@ class Follower:
                     chosen = locked[1]
                 else:
                     # Nothing locked, lock lost, or a higher-ranked class
-                    # appeared: take the largest (nearest) of the best rank.
-                    chosen = max((t for r, t in ranked if r == best), key=lambda t: _area(t.box))
+                    # appeared. With two cats in frame the tracker renumbers
+                    # them whenever they cross or one is missed for a frame,
+                    # and "take the largest" then flipped between them several
+                    # times a second (bbot_ring_1791763034633, 2026-10-11),
+                    # each flip a full-scale heading reversal. Continuity
+                    # first: the same-rank track nearest to where the target
+                    # was last seen is the same animal; the largest box is
+                    # only the choice when there is no recent sighting.
+                    # And a same-rank switch away from a live target is
+                    # held off for lock_hold_s; a better rank (cat over dog)
+                    # still takes over at once.
+                    cands = [t for r, t in ranked if r == best]
+                    recent = (self.last_cx is not None and self.last_seen is not None
+                              and now - self.last_seen <= cfg.lost_s)
+                    if recent:
+                        chosen = min(cands, key=lambda t: abs(_center_x(t.box, frame_w) - self.last_cx))
+                    else:
+                        chosen = max(cands, key=_area_of)
+                    if (locked is not None and self.locked_rank is not None and best >= self.locked_rank
+                            and self.locked_at is not None and now - self.locked_at < cfg.lock_hold_s):
+                        chosen = locked[1]     # same rank, too soon: keep what we have
             if chosen is not None and chosen.id != self.locked_id:
                 self.log(f"[follow] locked on {chosen.class_name} #{chosen.id}")
                 self.locked_id = chosen.id
+                self.locked_rank = cfg.rank(chosen.class_name)
+                self.locked_at = now
+                if cfg.announce:
+                    # robot-linkd's local socket plays on the Pi's own speaker.
+                    # A recorded clip <class>.wav in its sound dir is preferred
+                    # (tools/make_words.sh in robot-link makes them); TTS only
+                    # when there is none. The reply line is left unread on
+                    # purpose, same as drive commands; a down link drops it.
+                    clip = chosen.class_name.lower() + ".wav"
+                    vol = cfg.announce_volume
+                    if os.path.isfile(os.path.join(cfg.sound_dir, clip)):
+                        self.client.send({"op": "sound", "name": clip, "volume": vol})
+                    else:
+                        self.client.send({"op": "speak", "text": chosen.class_name, "volume": vol})
             if chosen is None:
                 self.target = None
                 self.command = (0.0, 0.0)
             else:
                 x, y, err_x, area = compute_command(chosen.box, frame_w, frame_h, cfg)
+                if cfg.camera in cfg.rear_cameras:
+                    x, y = -x, -y
                 self.target = {"id": chosen.id, "class": chosen.class_name,
                                "offset": round(err_x, 3), "size": round(area, 4)}
                 self.command = (x, y)
-            self.updated_at = self.clock()
+                self.last_cx = _center_x(chosen.box, frame_w)
+                self.last_seen = now
+            self.updated_at = now
 
     # -- Bone awareness --------------------------------------------------------
     @property
@@ -368,7 +468,9 @@ class Follower:
                     continue
                 if key == "classes":
                     value = _classes(value)
-                elif key == "enabled":
+                elif key == "rear_cameras":
+                    value = _cameras(value)
+                elif key in ("enabled", "announce"):
                     value = value in (True, 1, "1", "true", "on", "yes")
                 if getattr(self.cfg, key) != value:
                     setattr(self.cfg, key, value)
@@ -376,6 +478,10 @@ class Follower:
             self.cfg.validate()
             if {"classes", "camera", "enabled"} & set(changed):
                 self.locked_id = None
+                self.locked_rank = None
+                self.locked_at = None
+                self.last_cx = None
+                self.last_seen = None
             if set(changed) & set(PERSISTED):
                 try:
                     self.cfg.save()
@@ -391,6 +497,26 @@ class Follower:
                     "command": self.command if self.target else (0.0, 0.0),
                     "bone_up": self.bone_up, "sending": self.sending}
 
+    def _why(self):
+        """One line on why there is no target (caller holds the lock)."""
+        if self.target:
+            return None
+        cam = self.cfg.camera
+        seen = self.seen.get(cam)
+        now = self.clock()
+        if seen is None or now - seen["at"] > 1.0:
+            elsewhere = [c for c, s in self.seen.items() if c != cam and now - s["at"] <= 1.0 and s["matching"]]
+            hint = f"; cam{elsewhere[0]} sees one -- switch Follow camera?" if elsewhere else ""
+            return f"no detections from cam{cam} (is detect on for it?){hint}"
+        if not seen["tracks"]:
+            return f"cam{cam}: nothing detected"
+        if not seen["confirmed"]:
+            return f"cam{cam}: {seen['tracks']} track(s), none confirmed yet"
+        if not seen["matching"]:
+            return (f"cam{cam}: sees {', '.join(seen['classes'])}; "
+                    f"none in {', '.join(self.cfg.classes) or 'any'}")
+        return f"cam{cam}: waiting for next frame"
+
     def status(self):
         with self._lock:
             age = None if self.updated_at is None else round(self.clock() - self.updated_at, 3)
@@ -398,11 +524,13 @@ class Follower:
             bone = {"link_up": self.bone_up,
                     "robot_linkd": self.link is not None,
                     "voltage": link.get("voltage"),
-                    # Filled in once balance_bot reports whether it is applying
-                    # Pi commands (armed, gate open, stick centred).
+                    # balance_bot's own verdict, relayed by robot-link:
+                    # {"state": applying | no command | stick |
+                    #  gate closed | disarmed | balance_bot down | no telemetry,
+                    #  "gate": bool, "applying": bool}; None = not reporting.
                     "control": link.get("bone_control")}
             return {"enabled": self.cfg.enabled, "sending": self.sending, "bone": bone,
-                    "target": self.target,
+                    "target": self.target, "why": self._why(),
                     "command": {"x": self.command[0], "y": self.command[1]},
                     "detection_age_s": age, "sent": self.sent, "dropped": self.dropped,
                     "config": self.cfg.public()}
