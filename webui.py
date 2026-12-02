@@ -49,7 +49,7 @@ PAGE = """<!DOCTYPE html>
   body { display: flex; flex-direction: column; overflow: hidden; }
   header { flex: none; }
   main { flex: 1; min-height: 0; display: grid;
-         grid-template-columns: minmax(0, 1fr) 340px; gap: 10px; padding: 10px; }
+         grid-template-columns: minmax(0, 1fr) 380px; gap: 10px; padding: 10px; }
   body.noside main { grid-template-columns: minmax(0, 1fr); }
   body.noside aside { display: none; }
 
@@ -121,9 +121,33 @@ PAGE = """<!DOCTYPE html>
   .badge.off { color: var(--dim); }
   .cap button { font-size: 10px; padding: 2px 7px; }
 
-  aside { display: flex; flex-direction: column; gap: 10px; min-height: 0;
-          overflow-y: auto; padding-right: 2px; }
-  aside .card { flex: none; }
+  /* Settings column: a tab bar like the bbot HUD's, one scrolling panel below. */
+  aside { display: flex; flex-direction: column; min-height: 0; min-width: 0;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+          overflow: hidden; }
+  .stabs { display: flex; flex-wrap: wrap; flex: none; background: #12161b;
+           border-bottom: 1px solid var(--line); }
+  .stab { flex: 1 1 auto; text-align: center; padding: 10px 3px 8px; cursor: pointer;
+          font-size: 10px; font-weight: 600; letter-spacing: .04em;
+          text-transform: uppercase; color: #5a6470; white-space: nowrap;
+          border-bottom: 2px solid transparent; user-select: none; }
+  .stab:hover { color: var(--dim); }
+  .stab.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .stab .warn { color: #e2534a; margin-left: 4px; }
+  .spanels { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; }
+  .spanel { display: none; flex-direction: column; gap: 10px; }
+  .spanel.active { display: flex; }
+  .spanel .card { flex: none; }
+  .chips.tall { max-height: none; }
+  table.ovcams td, table.ovcams th { padding: 4px 0; }
+  table.ovcams .ctr { text-align: center; width: 48px; }
+  table.ovcams td.ctr input { vertical-align: middle; }
+  table.ovcams a { color: var(--fg); text-decoration: none; cursor: pointer; }
+  table.ovcams a:hover { color: var(--accent); }
+  label.row span.val { color: var(--fg); text-align: right; }
+  .camstat { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; }
+  .camstat div { display: flex; justify-content: space-between; }
+  .camstat .k { color: var(--dim); }
   .cap .val { color: var(--fg); }
   .cap.one { flex-wrap: nowrap; white-space: nowrap; }
   .cap.one .info { display: flex; gap: 8px; min-width: 0; overflow: hidden;
@@ -213,148 +237,212 @@ PAGE = """<!DOCTYPE html>
   <div class="stages" id="stages"></div>
 
   <aside>
-    <div class="card">
-      <h2>Cameras</h2>
-      <div id="camRows"></div>
-      <div class="hint">Detection is shared across cameras &mdash; one NPU, one
-        class filter. Turning it on for a second camera halves the frames each
-        one gets inferred on.</div>
-    </div>
+    <!-- Tabbed like the bbot HUD: an Overview of the global basics, then one
+         tab per camera and one for the lidar with every detailed setting.
+         Camera tabs are added by renderCamRows() from the camera list. -->
+    <nav class="stabs" id="stabs">
+      <div class="stab" data-tab="overview">Overview</div>
+      <div class="stab" data-tab="classes">Classes</div>
+      <!-- camN tabs go here -->
+      <div class="stab" data-tab="lidar" id="stabLidar">Lidar</div>
+      <div class="stab" data-tab="follow">Follow</div>
+      <div class="stab" data-tab="events">Events</div>
+    </nav>
+    <div class="spanels" id="spanels">
 
-    <div class="card">
-      <h2>Follow</h2>
-      <div class="live">
-        <div><span class="k">Bone link</span><span id="fLink">–</span></div>
-        <div><span class="k">Bone battery</span><span id="fVolt">–</span></div>
-        <div><span class="k">Bone control</span><span id="fCtl">–</span></div>
-        <div><span class="k">Target</span><span id="fTarget">–</span></div>
-        <div><span class="k">Command</span><span id="fCmd">–</span></div>
+    <!-- OVERVIEW: status at a glance and the settings that apply to everything -->
+    <section class="spanel" data-panel="overview">
+      <div class="card">
+        <h2>Cameras</h2>
+        <table class="ovcams">
+          <thead><tr><th>Camera</th><th class="num">fps</th><th class="num">obj</th>
+                     <th class="ctr" title="run detection on this camera">detect</th>
+                     <th class="ctr" title="draw the lidar scan into this camera's picture">lidar</th></tr></thead>
+          <tbody id="ovCams"></tbody>
+        </table>
+        <div class="hint">One NPU and one class filter for every camera: detection
+          on a second camera halves the frames each one gets inferred on. Each
+          camera's own tab has resolution, exposure and lidar geometry.</div>
       </div>
-      <label class="row"><span>Follow</span>
-        <input type="checkbox" id="fEnabled"></label>
-      <label class="row"><span>announce</span>
-        <input type="checkbox" id="fAnnounce" title="play the class name on the Pi speaker when a new target is locked"></label>
-      <label class="row"><span>announce_volume <span id="fVolVal" class="num"></span></span>
-        <input type="range" id="fVolume" min="0" max="100" step="5"
-               title="announcement level, percent; applied to each clip by robot-linkd"></label>
-      <label class="row"><span>Classes, ranked</span>
-        <input type="text" id="fClasses" placeholder="cat, dog, animal" autocomplete="off"></label>
-      <label class="row"><span>rear_cameras</span>
-        <input type="text" id="fRear" placeholder="1" autocomplete="off"
-               title="camera indices that look backward: steer and drive are negated when following from one"></label>
-      <div id="fFields"></div>
-      <div class="hint">The Pi only proposes. The Bone applies it only while its
-        Pi-drive gate is open and the stick is centred; no commands are sent
-        while the Bone link is down. A higher-ranked class takes over from a
-        lower one. <b>animal</b> = any animal. Picking a Follow camera turns
-        detection on for it. Settings persist except Follow,
-        which is always off after a restart.</div>
-    </div>
 
-    <div class="card">
-      <h2>Detection</h2>
-      <label class="row">
-        <span>Confidence</span>
-        <input type="number" id="conf" min="0.05" max="0.95" step="0.05" value="0.40">
-      </label>
-
-      <label class="row"><span>Labels</span>
-        <input type="checkbox" id="showLabels" checked></label>
-      <label class="row"><span>Track IDs</span>
-        <input type="checkbox" id="showIds" checked></label>
-      <label class="row"><span>Motion trails</span>
-        <input type="checkbox" id="showTrails"></label>
-      <label class="row"><span>Confirmed only</span>
-        <input type="checkbox" id="confirmedOnly" checked></label>
-      <label class="row"><span>Show ROI</span>
-        <input type="checkbox" id="showRoi"></label>
-    </div>
-
-    <div class="card">
-      <h2>Classes</h2>
-      <input type="text" id="filter" placeholder="filter 80 classes…" autocomplete="off">
-      <div class="chips" id="chips"></div>
-      <div class="btn-row">
-        <button id="btnAll">All</button>
-        <button id="btnNone">None</button>
-        <button id="btnPets">Pets</button>
-        <button id="btnPeople">People</button>
+      <div class="card">
+        <h2>Detection</h2>
+        <label class="row">
+          <span>Confidence</span>
+          <input type="number" id="conf" min="0.05" max="0.95" step="0.05" value="0.40">
+        </label>
+        <label class="row"><span>Labels</span>
+          <input type="checkbox" id="showLabels" checked></label>
+        <label class="row"><span>Track IDs</span>
+          <input type="checkbox" id="showIds" checked></label>
+        <label class="row"><span>Motion trails</span>
+          <input type="checkbox" id="showTrails"></label>
+        <label class="row"><span>Confirmed only</span>
+          <input type="checkbox" id="confirmedOnly" checked></label>
+        <label class="row"><span>Show ROI</span>
+          <input type="checkbox" id="showRoi"></label>
+        <label class="row"><span>Classes</span><span id="ovClasses" class="val">–</span></label>
+        <div class="btn-row">
+          <button id="btnAll">All</button>
+          <button id="btnNone">None</button>
+          <button id="btnPets">Pets</button>
+          <button id="btnPeople">People</button>
+        </div>
       </div>
-    </div>
 
-    <div class="card">
-      <h2>Live</h2>
-      <div class="live">
-        <div><span class="k">Frames</span><span id="sFrames">–</span></div>
-        <div><span class="k">Dropped</span><span id="sDropped">–</span></div>
-        <div><span class="k">Camera restarts</span><span id="sErrors">–</span></div>
-        <div><span class="k">Total tracks</span><span id="sTracks">–</span></div>
+      <div class="card">
+        <h2>Lidar</h2>
+        <div class="live">
+          <div><span class="k">State</span><span id="ovLidState">–</span></div>
+          <div><span class="k">Ahead &plusmn;15&deg;</span><span id="ovLidAhead">–</span></div>
+        </div>
+        <div class="btn-row">
+          <button class="lidStartBtn">Start motor</button>
+          <button class="lidStopBtn">Stop motor</button>
+        </div>
       </div>
-      <div class="btn-row">
-        <button id="btnCsv">Export CSV</button>
-      </div>
-    </div>
 
-    <div class="card" id="lidarCard">
-      <h2>Lidar</h2>
-      <div class="live">
-        <div><span class="k">State</span><span id="lidState">–</span></div>
-        <div><span class="k">Ahead &plusmn;15&deg;</span><span id="lidAhead">–</span></div>
-        <div><span class="k">Nearest</span><span id="lidNear">–</span></div>
-        <div><span class="k">RPM</span><span id="lidRpm">–</span></div>
-        <div><span class="k">No return</span><span id="lidInvalid">–</span></div>
-        <div><span class="k">Packets/s</span><span id="lidPkts">–</span></div>
-        <div><span class="k">Checksum bad/s</span><span id="lidBad">–</span></div>
-        <div><span class="k">Fresh points</span><span id="lidFresh">–</span></div>
+      <div class="card">
+        <h2>Follow</h2>
+        <div class="live">
+          <div><span class="k">Follow</span><span id="ovFollow">–</span></div>
+          <div><span class="k">Bone link</span><span id="ovLink">–</span></div>
+          <div><span class="k">Target</span><span id="ovTarget">–</span></div>
+        </div>
+        <div class="hint">Turning Follow on, and its gains, are on the Follow tab.</div>
       </div>
-      <label class="row"><span>Plot range, mm</span>
-        <input type="number" id="lidRange" min="500" max="12000" step="500" value="5000"></label>
-      <div class="hint">The lidar panel is the top-down view: robot forward is
-        up, rings every metre, each camera's field of view shaded. Scroll on it
-        to zoom, hover for bearing and distance.</div>
-      <div class="btn-row">
-        <button id="lidStart">Start motor</button>
-        <button id="lidStop">Stop motor</button>
+
+      <div class="card">
+        <h2>Live</h2>
+        <div class="live">
+          <div><span class="k">Frames</span><span id="sFrames">–</span></div>
+          <div><span class="k">Dropped</span><span id="sDropped">–</span></div>
+          <div><span class="k">Camera restarts</span><span id="sErrors">–</span></div>
+          <div><span class="k">Total tracks</span><span id="sTracks">–</span></div>
+        </div>
       </div>
-      <h2 style="margin-top:14px">Camera overlay</h2>
-      <div id="lidCams"></div>
-      <label class="row"><span>lidar_src</span>
-        <select id="lidSrc">
-          <option value="dist_med">dist_med</option>
-          <option value="dist">dist</option>
-        </select></label>
-      <label class="row"><span>lidar_max_mm</span>
-        <input type="number" id="lidMax" min="200" max="16000" step="100" value="5000"></label>
-      <div class="hint">lidar_overlay draws the scan into that camera's picture:
-        red near, blue at lidar_max_mm, nearest point in view labelled.
-        dist_med is the median of the last few revolutions (steady, about
-        half a second behind anything moving); dist is the newest revolution,
-        raw. Where the scanner sits relative to each camera is set in that
-        camera's block under Cameras (hfov, lidar_yaw, lidar_*_mm,
-        cam_tilt).</div>
-      <div class="hint">Served by the lidar daemon on this Pi, port 8081 &mdash;
-        separate from the tracker, so it keeps working if either one is
-        restarted. Distance is 14-bit millimetres; a sample the scanner flags
-        as no-return reads 0 and is not plotted. RPM is counted from the scan
-        itself, with the module's own figure in brackets. Nothing here steers
-        the robot.</div>
-    </div>
+    </section>
 
-    <div class="card">
-      <h2>Recent events</h2>
-      <table>
-        <thead><tr><th>Time</th><th>Cam</th><th>Object</th>
-                   <th class="num">Dur</th><th class="num">Conf</th></tr></thead>
-        <tbody id="events"><tr><td colspan="5" class="empty">waiting…</td></tr></tbody>
-      </table>
-    </div>
+    <!-- CLASSES -->
+    <section class="spanel" data-panel="classes">
+      <div class="card">
+        <h2>Classes</h2>
+        <input type="text" id="filter" placeholder="filter 80 classes…" autocomplete="off">
+        <div class="chips tall" id="chips"></div>
+        <div class="hint">The class filter is shared by every camera. Nothing
+          selected means every class.</div>
+      </div>
+    </section>
 
-    <footer>
-      <a href="/stats">stats</a> &middot; <a href="/events">events</a> &middot;
-      <a href="/tracks">tracks</a> &middot; <a href="/cameras">cameras</a> &middot;
-      <a href="/snapshot">snapshot</a> &middot;
-      <a href="/metrics">metrics</a> &middot; <a href="/healthz">health</a>
-    </footer>
+    <!-- camN panels are inserted here by renderCamRows() -->
+
+    <!-- LIDAR -->
+    <section class="spanel" data-panel="lidar" id="spLidar">
+      <div class="card">
+        <h2>Scanner</h2>
+        <div class="live">
+          <div><span class="k">State</span><span id="lidState">–</span></div>
+          <div><span class="k">Ahead &plusmn;15&deg;</span><span id="lidAhead">–</span></div>
+          <div><span class="k">Nearest</span><span id="lidNear">–</span></div>
+          <div><span class="k">RPM</span><span id="lidRpm">–</span></div>
+          <div><span class="k">No return</span><span id="lidInvalid">–</span></div>
+          <div><span class="k">Packets/s</span><span id="lidPkts">–</span></div>
+          <div><span class="k">Checksum bad/s</span><span id="lidBad">–</span></div>
+          <div><span class="k">Fresh points</span><span id="lidFresh">–</span></div>
+        </div>
+        <div class="btn-row">
+          <button class="lidStartBtn">Start motor</button>
+          <button class="lidStopBtn">Stop motor</button>
+        </div>
+        <div class="hint">Served by the lidar daemon on this Pi, port 8081 &mdash;
+          separate from the tracker, so it keeps working if either one is
+          restarted. Distance is 14-bit millimetres; a sample the scanner flags
+          as no-return reads 0 and is not plotted. RPM is counted from the scan
+          itself, with the module's own figure in brackets. Nothing here steers
+          the robot.</div>
+      </div>
+      <div class="card">
+        <h2>Lidar panel</h2>
+        <label class="row"><span>Plot range, mm</span>
+          <input type="number" id="lidRange" min="500" max="12000" step="500" value="5000"></label>
+        <div class="hint">The top-down view: robot forward is up, rings every
+          metre, each camera's field of view shaded. Scroll on it to zoom, hover
+          for bearing and distance.</div>
+      </div>
+      <div class="card">
+        <h2>Camera overlay</h2>
+        <div id="lidCams"></div>
+        <label class="row"><span>lidar_src</span>
+          <select id="lidSrc">
+            <option value="dist_med">dist_med</option>
+            <option value="dist">dist</option>
+          </select></label>
+        <label class="row"><span>lidar_max_mm</span>
+          <input type="number" id="lidMax" min="200" max="16000" step="100" value="5000"></label>
+        <div class="hint">lidar_overlay draws the scan into that camera's picture:
+          red near, blue at lidar_max_mm, nearest point in view labelled.
+          dist_med is the median of the last few revolutions (steady, about
+          half a second behind anything moving); dist is the newest revolution,
+          raw. Where the scanner sits relative to each camera is on that
+          camera's tab (hfov, lidar_yaw, lidar_*_mm, cam_tilt).</div>
+      </div>
+    </section>
+
+    <!-- FOLLOW -->
+    <section class="spanel" data-panel="follow">
+      <div class="card">
+        <h2>Follow</h2>
+        <div class="live">
+          <div><span class="k">Bone link</span><span id="fLink">–</span></div>
+          <div><span class="k">Bone battery</span><span id="fVolt">–</span></div>
+          <div><span class="k">Bone control</span><span id="fCtl">–</span></div>
+          <div><span class="k">Target</span><span id="fTarget">–</span></div>
+          <div><span class="k">Command</span><span id="fCmd">–</span></div>
+        </div>
+        <label class="row"><span>Follow</span>
+          <input type="checkbox" id="fEnabled"></label>
+        <label class="row"><span>announce</span>
+          <input type="checkbox" id="fAnnounce" title="play the class name on the Pi speaker when a new target is locked"></label>
+        <label class="row"><span>announce_volume <span id="fVolVal" class="num"></span></span>
+          <input type="range" id="fVolume" min="0" max="100" step="5"
+                 title="announcement level, percent; applied to each clip by robot-linkd"></label>
+        <label class="row"><span>Classes, ranked</span>
+          <input type="text" id="fClasses" placeholder="cat, dog, animal" autocomplete="off"></label>
+        <label class="row"><span>rear_cameras</span>
+          <input type="text" id="fRear" placeholder="1" autocomplete="off"
+                 title="camera indices that look backward: steer and drive are negated when following from one"></label>
+        <div id="fFields"></div>
+        <div class="hint">The Pi only proposes. The Bone applies it only while its
+          Pi-drive gate is open and the stick is centred; no commands are sent
+          while the Bone link is down. A higher-ranked class takes over from a
+          lower one. <b>animal</b> = any animal. Picking a Follow camera turns
+          detection on for it. Settings persist except Follow,
+          which is always off after a restart.</div>
+      </div>
+    </section>
+
+    <!-- EVENTS -->
+    <section class="spanel" data-panel="events">
+      <div class="card">
+        <h2>Recent events</h2>
+        <table>
+          <thead><tr><th>Time</th><th>Cam</th><th>Object</th>
+                     <th class="num">Dur</th><th class="num">Conf</th></tr></thead>
+          <tbody id="events"><tr><td colspan="5" class="empty">waiting…</td></tr></tbody>
+        </table>
+        <div class="btn-row">
+          <button id="btnCsv">Export CSV</button>
+        </div>
+      </div>
+      <footer>
+        <a href="/stats">stats</a> &middot; <a href="/events">events</a> &middot;
+        <a href="/tracks">tracks</a> &middot; <a href="/cameras">cameras</a> &middot;
+        <a href="/snapshot">snapshot</a> &middot;
+        <a href="/metrics">metrics</a> &middot; <a href="/healthz">health</a>
+      </footer>
+    </section>
+
+    </div>
   </aside>
 </main>
 
@@ -713,114 +801,203 @@ function boolField(box, label, id, value) {
   return cb;
 }
 
+// ---------- settings tabs ----------
+let activeTab = 'overview';
+try { activeTab = localStorage.getItem('ht_tab') || 'overview'; } catch (e) {}
+function setTab(name) {
+  const tabs = [...document.querySelectorAll('#stabs .stab')];
+  if (!tabs.some(t => t.dataset.tab === name)) name = 'overview';
+  activeTab = name;
+  tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  document.querySelectorAll('#spanels .spanel').forEach(p =>
+    p.classList.toggle('active', p.dataset.panel === name));
+  document.getElementById('spanels').scrollTop = 0;
+  try { localStorage.setItem('ht_tab', name); } catch (e) {}
+}
+document.getElementById('stabs').addEventListener('click', e => {
+  const t = e.target.closest('.stab');
+  if (t) setTab(t.dataset.tab);
+});
+
+// The detect and lidar_overlay boxes appear on the Overview and on the
+// camera's own tab; both copies go through these so they never disagree.
+function detectBox(i) {
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'cDet';
+  cb.dataset.i = i;
+  cb.checked = !!detect[i];
+  cb.title = 'run detection on this camera';
+  cb.onchange = () => {
+    detect[i] = cb.checked; camsDirty = true; queuePush();
+    document.querySelectorAll('.cDet[data-i="' + i + '"]').forEach(o => { o.checked = cb.checked; });
+  };
+  return cb;
+}
+function overlayBox(c) {
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'cOvl';
+  cb.dataset.i = c.index;
+  cb.checked = !!c.lidar_overlay;
+  cb.title = 'draw the lidar scan into this camera’s picture';
+  cb.onchange = () => {
+    c.lidar_overlay = cb.checked;
+    pushCamera(c.index, {lidar_overlay: cb.checked});
+    document.querySelectorAll('.cOvl[data-i="' + c.index + '"]').forEach(o => { o.checked = cb.checked; });
+    lidRedraw();
+  };
+  return cb;
+}
+function card(parent, title) {
+  const c = el('div', 'card');
+  c.appendChild(el('h2', null, title));
+  parent.appendChild(c);
+  return c;
+}
+function statCell(box, label, id) {
+  const d = el('div');
+  d.appendChild(el('span', 'k', label));
+  const v = el('span', null, '–'); v.id = id;
+  d.appendChild(v);
+  box.appendChild(d);
+}
+
 function renderCamRows() {
-  const box = document.getElementById('camRows');
-  box.innerHTML = '';
+  const nav = document.getElementById('stabs');
+  const panels = document.getElementById('spanels');
+  nav.querySelectorAll('.stab.cam').forEach(t => t.remove());
+  panels.querySelectorAll('.spanel.cam').forEach(p => p.remove());
+  const lidTab = document.getElementById('stabLidar');
+  const lidPanel = document.getElementById('spLidar');
+  const ov = document.getElementById('ovCams');
+  ov.innerHTML = '';
+  const lc = document.getElementById('lidCams');
+  lc.innerHTML = '';
 
   CAMERAS.forEach(c => {
-    const i = c.index;
-    const block = el('details', 'camblock');
+    const i = c.index, key = 'cam' + i;
 
-    const sum = document.createElement('summary');
-    sum.appendChild(el('span', 'who', c.name));
-    if (c.sensor) sum.appendChild(el('span', 'sensor', c.sensor));
-    sum.appendChild(el('span', 'spacer'));
-    sum.appendChild(el('span', 'sensor', 'detect'));
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = !!detect[i];
-    cb.onclick = e => e.stopPropagation();   // don't toggle the disclosure
-    cb.onchange = () => { detect[i] = cb.checked; camsDirty = true; queuePush(); };
-    sum.appendChild(cb);
-    block.appendChild(sum);
+    // Overview row: name (opens its tab), fps, objects, detect, overlay.
+    const tr = document.createElement('tr');
+    const tdName = document.createElement('td');
+    const a = el('a', null, c.name);
+    a.onclick = () => setTab(key);
+    tdName.appendChild(a);
+    if (c.sensor) tdName.appendChild(el('span', 'sensor', ' ' + c.sensor));
+    tr.appendChild(tdName);
+    const tdF = el('td', 'num', '–'); tdF.id = 'ovFps' + i; tr.appendChild(tdF);
+    const tdO = el('td', 'num', '–'); tdO.id = 'ovObj' + i; tr.appendChild(tdO);
+    const tdD = el('td', 'ctr'); tdD.appendChild(detectBox(i)); tr.appendChild(tdD);
+    const tdL = el('td', 'ctr'); tdL.appendChild(overlayBox(c)); tr.appendChild(tdL);
+    ov.appendChild(tr);
 
-    const body = el('div', 'body');
+    // Lidar tab: the overlay switch per camera.
+    const lrow = el('label', 'row');
+    const lname = el('span');
+    lname.appendChild(el('b', null, c.name + ' '));
+    lname.appendChild(document.createTextNode('lidar_overlay'));
+    lrow.appendChild(lname);
+    lrow.appendChild(overlayBox(c));
+    lc.appendChild(lrow);
 
+    // The camera's tab.
+    const tab = el('div', 'stab cam', c.name);
+    tab.dataset.tab = key;
+    nav.insertBefore(tab, lidTab);
+
+    const sp = el('section', 'spanel cam');
+    sp.dataset.panel = key;
+    panels.insertBefore(sp, lidPanel);
+
+    const st = card(sp, c.name + (c.sensor ? ' · ' + c.sensor : ''));
+    const grid = el('div', 'camstat');
+    statCell(grid, 'Streaming', 'csFrame' + i);
+    statCell(grid, 'fps', 'csFps' + i);
+    statCell(grid, 'NPU ms', 'csMs' + i);
+    statCell(grid, 'Objects', 'csObj' + i);
+    statCell(grid, 'Tracks', 'csTracks' + i);
+    statCell(grid, 'Dropped', 'csDrop' + i);
+    st.appendChild(grid);
+    const drow = el('label', 'row');
+    drow.appendChild(el('span', null, 'Detect'));
+    drow.appendChild(detectBox(i));
+    st.appendChild(drow);
+    const orow = el('label', 'row');
+    orow.appendChild(el('span', null, 'lidar_overlay'));
+    orow.appendChild(overlayBox(c));
+    st.appendChild(orow);
+    const srow = el('div', 'btn-row');
+    const snap = el('button', null, 'Save snapshot');
+    snap.onclick = () => saveSnapshot(i);
+    srow.appendChild(snap);
+    st.appendChild(srow);
+
+    // Capture: what rpicam-vid reads at launch. Staged until Apply.
+    const cap = card(sp, 'Capture');
     // Real sensor modes, straight from libcamera. Anything else means the ISP
     // crops and scales, so say so rather than pretending it is native.
     const modes = (c.modes || []).map(m => ({
       value: m.width + 'x' + m.height,
-      label: m.width + '\u00d7' + m.height,
+      label: m.width + '×' + m.height,
     }));
     const cur = c.width + 'x' + c.height;
     if (!modes.some(m => m.value === cur)) {
-      modes.unshift({value: cur, label: c.width + '\u00d7' + c.height + ' (scaled)'});
+      modes.unshift({value: cur, label: c.width + '×' + c.height + ' (scaled)'});
     }
-    selField(body, 'Resolution', 'cRes' + i, modes, cur);
-    numField(body, 'Framerate', 'cFps' + i, c.framerate, '1');
-    selField(body, 'Rotate', 'cRot' + i,
-             [0, 90, 180, 270].map(v => ({value: v, label: v + '\u00b0'})), c.rotate);
-    boolField(body, 'Flip horizontal', 'cHf' + i, c.hflip);
-    boolField(body, 'Flip vertical', 'cVf' + i, c.vflip);
+    selField(cap, 'Resolution', 'cRes' + i, modes, cur);
+    numField(cap, 'Framerate', 'cFps' + i, c.framerate, '1');
+    selField(cap, 'Rotate', 'cRot' + i,
+             [0, 90, 180, 270].map(v => ({value: v, label: v + '°'})), c.rotate);
+    boolField(cap, 'Flip horizontal', 'cHf' + i, c.hflip);
+    boolField(cap, 'Flip vertical', 'cVf' + i, c.vflip);
 
-    numField(body, 'Shutter \u00b5s', 'cSh' + i, c.shutter, '100', 'auto');
-    numField(body, 'Gain', 'cGain' + i, c.gain, '0.1', 'auto');
-    numField(body, 'EV', 'cEv' + i, c.ev, '0.1', '0');
-    numField(body, 'Brightness', 'cBr' + i, c.brightness, '0.05', '0');
-    numField(body, 'Contrast', 'cCon' + i, c.contrast, '0.05', '1');
-    numField(body, 'Saturation', 'cSat' + i, c.saturation, '0.05', '1');
-    numField(body, 'Sharpness', 'cShp' + i, c.sharpness, '0.05', '1');
-    selField(body, 'White balance', 'cAwb' + i,
+    const img = card(sp, 'Exposure and image');
+    numField(img, 'Shutter µs', 'cSh' + i, c.shutter, '100', 'auto');
+    numField(img, 'Gain', 'cGain' + i, c.gain, '0.1', 'auto');
+    numField(img, 'EV', 'cEv' + i, c.ev, '0.1', '0');
+    numField(img, 'Brightness', 'cBr' + i, c.brightness, '0.05', '0');
+    numField(img, 'Contrast', 'cCon' + i, c.contrast, '0.05', '1');
+    numField(img, 'Saturation', 'cSat' + i, c.saturation, '0.05', '1');
+    numField(img, 'Sharpness', 'cShp' + i, c.sharpness, '0.05', '1');
+    selField(img, 'White balance', 'cAwb' + i,
              (c.awb_modes || ['']).map(v => ({value: v, label: v || 'default'})), c.awb);
-
-    const eff = selField(body, 'Effect', 'cEff' + i,
+    const eff = selField(img, 'Effect', 'cEff' + i,
              (c.effects || ['none']).map(v => ({value: v, label: v})), c.effect);
     eff.onchange = () => pushCamera(i, {effect: eff.value});
+    const row = el('div', 'btn-row');
+    const apply = el('button', null, 'Apply capture + exposure');
+    apply.onclick = () => applyCamera(i);
+    row.appendChild(apply);
+    img.appendChild(row);
+    img.appendChild(el('div', 'note',
+      'Apply restarts this camera’s capture — about a second of black, ' +
+      'the other camera is untouched. Effect, detect and the lidar settings take ' +
+      'hold on the next frame. Blank shutter or gain means auto, which is what ' +
+      'indoor light needs.'));
 
     // Lidar overlay geometry. Applies on the next frame, no capture restart,
     // so each one is sent as soon as it is committed (Enter or leaving the box).
-    body.appendChild(el('div', 'note', 'lidar overlay geometry'));
+    const geo = card(sp, 'Lidar geometry');
     [['hfov', '0.5'], ['lidar_yaw', '1'], ['lidar_fwd_mm', '5'],
      ['lidar_right_mm', '5'], ['lidar_up_mm', '5'], ['cam_tilt', '0.5']]
-      .forEach(([key, step]) => {
-        const inp = numField(body, key, 'cL_' + key + i, c[key], step);
+      .forEach(([k, step]) => {
+        const inp = numField(geo, k, 'cL_' + k + i, c[k], step);
         inp.onchange = () => {
           const v = parseFloat(inp.value);
-          if (!isFinite(v)) { inp.value = c[key]; return; }
-          const patch = {}; patch[key] = v;
-          c[key] = v;
+          if (!isFinite(v)) { inp.value = c[k]; return; }
+          const patch = {}; patch[k] = v;
+          c[k] = v;
           pushCamera(i, patch);
+          lidRedraw();
         };
       });
-
-    const row = el('div', 'btn-row');
-    const apply = el('button', null, 'Apply');
-    apply.onclick = () => applyCamera(i);
-    row.appendChild(apply);
-    body.appendChild(row);
-
-    body.appendChild(el('div', 'note',
-      'Apply restarts this camera\u2019s capture \u2014 about a second of black, ' +
-      'the other camera is untouched. Effect and detect take hold on the next ' +
-      'frame. Blank shutter or gain means auto.'));
-
-    block.appendChild(body);
-    box.appendChild(block);
+    geo.appendChild(el('div', 'note',
+      'Where the scanner sits relative to this camera. lidar_yaw is the scan ' +
+      'angle the camera looks along (0 = lidar front); the shaded wedge on the ' +
+      'lidar panel shows it with hfov.'));
   });
-  renderLidarCams();
-}
-
-// One lidar_overlay box per camera, in the Lidar card. Fires immediately.
-function renderLidarCams() {
-  const box = document.getElementById('lidCams');
-  if (!box) return;
-  box.innerHTML = '';
-  CAMERAS.forEach(c => {
-    const row = el('label', 'row');
-    const name = el('span');
-    name.appendChild(el('b', null, c.name + ' '));
-    name.appendChild(document.createTextNode('lidar_overlay'));
-    row.appendChild(name);
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = !!c.lidar_overlay;
-    cb.onchange = () => {
-      c.lidar_overlay = cb.checked;
-      pushCamera(c.index, {lidar_overlay: cb.checked});
-    };
-    row.appendChild(cb);
-    box.appendChild(row);
-  });
+  setTab(activeTab);
 }
 
 async function pushCamera(index, patch) {
@@ -922,6 +1099,12 @@ async function saveSnapshot(index) {
 
 // ---------- class chips ----------
 function renderChips() {
+  const ovc = document.getElementById('ovClasses');
+  if (ovc) {
+    const n = selected.size;
+    ovc.textContent = (n === 0 || n === COCO.length) ? 'all ' + COCO.length
+      : n <= 4 ? [...selected].map(i => COCO[i]).join(', ') : n + ' of ' + COCO.length;
+  }
   const q = document.getElementById('filter').value.trim().toLowerCase();
   const box = document.getElementById('chips');
   box.innerHTML = '';
@@ -1050,9 +1233,23 @@ async function poll() {
       }
     }
 
+    const setT = (id, text, colour) => {
+      const n = document.getElementById(id);
+      if (n) { n.textContent = text; n.style.color = colour || ''; }
+    };
     list.forEach(c => {
       const f = document.getElementById('capFps' + c.index);
       if (f) f.textContent = c.fps.toFixed(1);
+      const bad = c.healthy ? '' : '#e2534a';
+      setT('ovFps' + c.index, c.healthy ? c.fps.toFixed(1) : 'no signal', bad);
+      setT('ovObj' + c.index, c.detect ? String(c.live_tracks) : '\u2013');
+      setT('csFrame' + c.index, c.healthy ? (c.frame || c.resolution || '\u2013').replace('x', '\u00d7')
+                                          : 'no signal', bad);
+      setT('csFps' + c.index, c.fps.toFixed(1));
+      setT('csMs' + c.index, c.detect ? c.inference_ms.toFixed(0) : 'off');
+      setT('csObj' + c.index, c.detect ? String(c.live_tracks) : '\u2013');
+      setT('csTracks' + c.index, (c.total_tracks || 0).toLocaleString());
+      setT('csDrop' + c.index, (c.dropped || 0).toLocaleString());
       const r = document.getElementById('capRes' + c.index);
       if (r) {
         const actual = (c.frame || '').replace('x', '\u00d7');
@@ -1203,6 +1400,9 @@ async function pollFollow() {
     const b = f.bone;
     if (!b.robot_linkd) followSet('fLink', 'robot-linkd not running', bad);
     else followSet('fLink', b.link_up ? 'up' : 'down', b.link_up ? ok : bad);
+    const fl = document.getElementById('fLink');
+    followSet('ovLink', fl.textContent, fl.style.color);
+    followSet('ovFollow', f.enabled ? 'on' : 'off', f.enabled ? ok : '');
     followSet('fVolt', b.voltage == null ? '–' : b.voltage.toFixed(2) + ' V');
     // What balance_bot is doing with our commands, relayed by robot-link.
     const CTL = {
@@ -1224,6 +1424,8 @@ async function pollFollow() {
     followSet('fTarget', t ? t.class + ' #' + t.id + '  size ' + (t.size * 100).toFixed(1) + '%'
                            : (f.enabled ? 'searching: ' + (f.why || '…') : 'off'),
               t ? ok : (f.enabled ? bad : ''));
+    const ft = document.getElementById('fTarget');
+    followSet('ovTarget', ft.textContent, ft.style.color);
     if (!f.enabled) followSet('fCmd', 'off');
     else if (f.sending) followSet('fCmd', 'x ' + f.command.x.toFixed(2) + '  y ' + f.command.y.toFixed(2), ok);
     else followSet('fCmd', b.link_up ? 'not sending' : 'held: no Bone', bad);
@@ -1440,6 +1642,7 @@ function lidStats(scan) {
   lidSet('lidAhead', fmt(ahead), aheadCol);
   lidSet('lidNear', nearTxt);
   lidSet('lpAhead', fmt(ahead), aheadCol);
+  lidSet('ovLidAhead', fmt(ahead), aheadCol);
 }
 
 async function lidControl(motor) {
@@ -1469,6 +1672,7 @@ async function pollLidar() {
     const stateCol = (!s.ok || !s.spinning) ? '#e2534a' : '#39d98a';
     lidSet('lidState', state, stateCol);
     lidSet('lpState', state.replace(/, .*/, ''), stateCol);
+    lidSet('ovLidState', state, stateCol);
     lidSet('lidRpm', s.rpm ? s.rpm.toFixed(0) + (s.rpm_reported ? '  (says ' + s.rpm_reported.toFixed(0) + ')' : '') : '–');
     // Half the samples flagged is ordinary indoors; all of them means the
     // laser is blocked or everything is out of range.
@@ -1490,8 +1694,9 @@ async function pollLidar() {
     lidFailed++;
     lidSet('lidState', 'daemon not reachable on :8081', '#e2534a');
     lidSet('lpState', 'daemon not reachable on :8081', '#e2534a');
+    lidSet('ovLidState', 'daemon not reachable on :8081', '#e2534a');
     lidLast = null;
-    ['lpAhead', 'lidAhead', 'lidNear', 'lidRpm', 'lidInvalid', 'lidPkts', 'lidBad', 'lidFresh']
+    ['lpAhead', 'ovLidAhead', 'lidAhead', 'lidNear', 'lidRpm', 'lidInvalid', 'lidPkts', 'lidBad', 'lidFresh']
       .forEach(id => lidSet(id, '–'));
     lidDraw(null, maxMm);
   }
@@ -1511,8 +1716,8 @@ document.getElementById('lidMax').onchange = e => {
                         body: JSON.stringify({lidar_max_mm: v})})
     .catch(() => toast('update failed'));
 };
-document.getElementById('lidStart').addEventListener('click', () => lidControl('start'));
-document.getElementById('lidStop').addEventListener('click', () => lidControl('stop'));
+document.querySelectorAll('.lidStartBtn').forEach(b => b.addEventListener('click', () => lidControl('start')));
+document.querySelectorAll('.lidStopBtn').forEach(b => b.addEventListener('click', () => lidControl('stop')));
 
 // ---------- init ----------
 (async () => {
