@@ -42,55 +42,60 @@ PAGE = """<!DOCTYPE html>
          background: var(--accent); vertical-align: middle; margin-right: 5px; }
   .dot.stale { background: #e2534a; }
 
-  main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 12px;
-         padding: 12px; align-items: start; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  /* The page is a workspace the height of the window: the view panels fill
+     everything left of the settings column, and that column scrolls on its
+     own. Nothing below the panels, so no dead space under the video. */
+  html, body { height: 100%; }
+  body { display: flex; flex-direction: column; overflow: hidden; }
+  header { flex: none; }
+  main { flex: 1; min-height: 0; display: grid;
+         grid-template-columns: minmax(0, 1fr) 340px; gap: 10px; padding: 10px; }
+  body.noside main { grid-template-columns: minmax(0, 1fr); }
+  body.noside aside { display: none; }
 
-  /* One column per camera on a wide screen, stacking as the window narrows. */
-  .stages { display: grid; gap: 12px;
-            grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
-  .stages.solo { grid-template-columns: 1fr; }
+  /* The view panels: every camera plus the lidar, each switchable from the
+     header. layoutViews() picks the arrangement that gives the pictures the
+     most area in the current window and sets the grid template inline. */
+  .stages { display: grid; gap: 10px; min-height: 0; min-width: 0; }
+  .stages .empty-views { grid-column: 1 / -1; display: flex; align-items: center;
+            justify-content: center; color: var(--dim); border: 1px dashed var(--line);
+            border-radius: 6px; }
 
   .stage { background: #000; border: 1px solid var(--line); border-radius: 6px;
-           overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
-  /* min-height matters: an <img> whose stream never delivers has no intrinsic
-     height, so a dead camera used to collapse to nothing and the panel simply
-     vanished — which reads as "the second camera isn't there" rather than
-     "the second camera is broken". */
-  .shot { position: relative; background: #000; }
-  .stage img { width: 100%; min-height: 220px; max-height: 78vh;
-               object-fit: contain; display: block; background: #000; }
-  .stages:not(.solo) .stage img { max-height: 46vh; }
+           overflow: hidden; display: flex; flex-direction: column;
+           min-width: 0; min-height: 0; }
+  .stage.hidden { display: none; }
+  /* The picture takes whatever height the caption bar leaves. A stream that
+     never delivers still has its box, so a dead camera shows "no signal" in a
+     panel of the right size rather than collapsing to nothing. */
+  .shot { position: relative; background: #000; flex: 1; min-height: 0; }
+  .stage img { position: absolute; inset: 0; width: 100%; height: 100%;
+               object-fit: contain; display: block; background: #000; cursor: zoom-in; }
+  .stage canvas.lidar { position: absolute; inset: 0; width: 100%; height: 100%;
+                        display: block; background: #080b0e; cursor: crosshair; }
 
-  /* Bigger video. "wide" drops the settings column below the cameras and
-     lifts the height caps; "full" (dbl-click a picture, or its full button)
-     gives one camera the whole screen. Esc leaves full screen. */
-  body.wide main { grid-template-columns: 1fr; }
-  body.wide .stage img { max-height: 92vh; }
-  body.wide .stages:not(.solo) .stage img { max-height: 86vh; }
-  /* Full screen. The !important on the picture sizes is deliberate: the
-     normal height caps above (.stages:not(.solo) .stage img, and the
-     body.wide variants) have higher specificity than :fullscreen selectors
-     and would otherwise keep winning, leaving a 46vh picture floating in a
-     black screen. The stage is a column flexbox: caption bar on top, the
-     picture takes whatever height is left. */
-  .stage:fullscreen { border: 0; border-radius: 0; height: 100vh; }
-  .stage:fullscreen .shot { flex: 1; min-height: 0; }
-  .stage:fullscreen img { width: 100% !important; height: 100% !important;
-                          max-height: none !important; min-height: 0 !important; }
-  .stage img { cursor: zoom-in; }
+  /* Full screen: one panel (its full button or a double-click) or all shown
+     panels at once (header full button). Esc leaves. */
+  .stage:fullscreen { border: 0; border-radius: 0; }
   .stage:fullscreen img { cursor: zoom-out; }
-  /* All cameras full screen at once (header "full" button): the stages grid
-     itself goes full screen, one column per camera, each picture filling its
-     column's height. With one camera this is the same as that camera's own
-     full button. */
-  .stages:fullscreen { background: #000; gap: 0; padding: 0;
-                       grid-template-columns: repeat(var(--ncam, 1), 1fr); height: 100vh; }
-  .stages:fullscreen .stage { border: 0; border-radius: 0; height: 100vh; }
-  .stages:fullscreen .shot { flex: 1; min-height: 0; }
-  .stages:fullscreen .stage img { width: 100% !important; height: 100% !important;
-                                  max-height: none !important; min-height: 0 !important; }
-  #wideBtn.on { color: var(--accent); border-color: var(--accent); }
+  .stages:fullscreen { background: #000; gap: 2px; padding: 0; }
+  .stages:fullscreen .stage { border: 0; border-radius: 0; }
+
+  .viewbar { display: flex; gap: 4px; align-items: center; }
+  .viewbar .lbl { font-size: 11px; color: var(--dim); margin-right: 2px; }
+  .vbtn { font-size: 11px; padding: 3px 9px; border-radius: 99px; color: var(--dim); }
+  .vbtn.on { color: var(--accent); border-color: var(--accent); }
+  #sideBtn.on { color: var(--accent); border-color: var(--accent); }
+
+  /* Narrow screens (a phone): back to a normal scrolling page, panels
+     stacked at a fixed height, settings underneath. */
+  @media (max-width: 900px) {
+    body { overflow: auto; display: block; height: auto; }
+    main { grid-template-columns: 1fr; }
+    .stages { grid-template-columns: 1fr !important; grid-template-rows: none !important; }
+    .stage { height: 62vw; min-height: 240px; grid-column: auto !important; grid-row: auto !important; }
+    .stage.lidar-stage { height: 92vw; }
+  }
   .dead { position: absolute; inset: 0; display: none; flex-direction: column;
           align-items: center; justify-content: center; gap: 6px;
           color: #e2534a; text-align: center; padding: 16px; font-size: 12px; }
@@ -116,7 +121,16 @@ PAGE = """<!DOCTYPE html>
   .badge.off { color: var(--dim); }
   .cap button { font-size: 10px; padding: 2px 7px; }
 
-  aside { display: flex; flex-direction: column; gap: 12px; }
+  aside { display: flex; flex-direction: column; gap: 10px; min-height: 0;
+          overflow-y: auto; padding-right: 2px; }
+  aside .card { flex: none; }
+  .cap .val { color: var(--fg); }
+  .cap.one { flex-wrap: nowrap; white-space: nowrap; }
+  .cap.one .info { display: flex; gap: 8px; min-width: 0; overflow: hidden;
+                   text-overflow: ellipsis; flex: 1 1 auto; }
+  .cap.one .info > * { flex: none; }
+  .cap.one .btns { display: flex; gap: 6px; align-items: center; flex: none; }
+  .cap .lidwarn { color: #e2534a; }
   .card { background: var(--panel); border: 1px solid var(--line);
           border-radius: 6px; padding: 12px; }
   .card h2 { font-size: 11px; letter-spacing: .09em; text-transform: uppercase;
@@ -176,7 +190,7 @@ PAGE = """<!DOCTYPE html>
            padding: 8px 16px; border-radius: 6px; opacity: 0;
            transition: opacity .25s; pointer-events: none; }
   .toast.show { opacity: 1; }
-  footer { padding: 10px 14px; color: #4c545e; font-size: 11px; text-align: center; }
+  footer { padding: 4px 0 8px; color: #4c545e; font-size: 11px; text-align: center; }
   footer a { color: #667; }
 </style>
 </head>
@@ -189,8 +203,9 @@ PAGE = """<!DOCTYPE html>
   <span class="pill"><b id="hLive">0</b> tracked now</span>
   <span class="pill" id="hModel">–</span>
   <span class="spacer"></span>
-  <button id="wideBtn" title="video full width, settings below">wide</button>
-  <button id="fullBtn" title="all cameras full screen (Esc to leave)">full</button>
+  <span class="viewbar" id="viewBar" title="which panels to show"><span class="lbl">show</span></span>
+  <button id="sideBtn" title="show or hide the settings column">settings</button>
+  <button id="fullBtn" title="all shown panels full screen (Esc to leave)">full</button>
   <span class="pill" id="hUptime">–</span>
 </header>
 
@@ -282,10 +297,7 @@ PAGE = """<!DOCTYPE html>
 
     <div class="card" id="lidarCard">
       <h2>Lidar</h2>
-      <canvas id="lidarCanvas" width="320" height="320"
-              style="width:100%;aspect-ratio:1;background:#080b0e;
-                     border:1px solid var(--line);border-radius:5px"></canvas>
-      <div class="live" style="margin-top:8px">
+      <div class="live">
         <div><span class="k">State</span><span id="lidState">–</span></div>
         <div><span class="k">Ahead &plusmn;15&deg;</span><span id="lidAhead">–</span></div>
         <div><span class="k">Nearest</span><span id="lidNear">–</span></div>
@@ -295,8 +307,11 @@ PAGE = """<!DOCTYPE html>
         <div><span class="k">Checksum bad/s</span><span id="lidBad">–</span></div>
         <div><span class="k">Fresh points</span><span id="lidFresh">–</span></div>
       </div>
-      <label class="row"><span>Range, mm</span>
+      <label class="row"><span>Plot range, mm</span>
         <input type="number" id="lidRange" min="500" max="12000" step="500" value="5000"></label>
+      <div class="hint">The lidar panel is the top-down view: robot forward is
+        up, rings every metre, each camera's field of view shaded. Scroll on it
+        to zoom, hover for bearing and distance.</div>
       <div class="btn-row">
         <button id="lidStart">Start motor</button>
         <button id="lidStop">Stop motor</button>
@@ -333,15 +348,15 @@ PAGE = """<!DOCTYPE html>
         <tbody id="events"><tr><td colspan="5" class="empty">waiting…</td></tr></tbody>
       </table>
     </div>
+
+    <footer>
+      <a href="/stats">stats</a> &middot; <a href="/events">events</a> &middot;
+      <a href="/tracks">tracks</a> &middot; <a href="/cameras">cameras</a> &middot;
+      <a href="/snapshot">snapshot</a> &middot;
+      <a href="/metrics">metrics</a> &middot; <a href="/healthz">health</a>
+    </footer>
   </aside>
 </main>
-
-<footer>
-  <a href="/stats">stats</a> &middot; <a href="/events">events</a> &middot;
-  <a href="/tracks">tracks</a> &middot; <a href="/cameras">cameras</a> &middot;
-  <a href="/snapshot">snapshot</a> &middot;
-  <a href="/metrics">metrics</a> &middot; <a href="/healthz">health</a>
-</footer>
 
 <div class="toast" id="toast"></div>
 
@@ -371,20 +386,148 @@ function el(tag, cls, text) {
 }
 
 // ---------- camera stages ----------
+// Which panels are hidden, by key: 'cam0', 'cam1', ... and 'lidar'. Stored as
+// the hidden set so a camera that appears later shows up by default.
+let hiddenViews = new Set();
+try { hiddenViews = new Set(JSON.parse(localStorage.getItem('ht_hidden') || '[]')); }
+catch (e) { /* private mode or junk: show everything */ }
+function saveHidden() {
+  try { localStorage.setItem('ht_hidden', JSON.stringify([...hiddenViews])); } catch (e) {}
+}
+function viewKeys() {
+  return CAMERAS.map(c => 'cam' + c.index).concat(['lidar']);
+}
+function viewName(key) {
+  if (key === 'lidar') return 'lidar';
+  const c = CAMERAS.find(c => 'cam' + c.index === key);
+  return c ? c.name : key;
+}
+
+function renderViewBar() {
+  const bar = document.getElementById('viewBar');
+  bar.querySelectorAll('.vbtn').forEach(b => b.remove());
+  viewKeys().forEach(k => {
+    const b = el('button', 'vbtn' + (hiddenViews.has(k) ? '' : ' on'), viewName(k));
+    b.onclick = () => {
+      hiddenViews.has(k) ? hiddenViews.delete(k) : hiddenViews.add(k);
+      saveHidden();
+      renderViewBar();
+      applyViews();
+    };
+    bar.appendChild(b);
+  });
+}
+
+// Show/hide panels, and stop the MJPEG stream of a hidden camera so it costs
+// the Pi nothing (an <img> with a live src keeps pulling frames even when not
+// displayed).
+function applyViews() {
+  const box = document.getElementById('stages');
+  box.querySelectorAll('.stage').forEach(s => {
+    const hide = hiddenViews.has(s.dataset.view);
+    s.classList.toggle('hidden', hide);
+    const img = s.querySelector('img');
+    if (img) {
+      if (hide && img.getAttribute('src')) img.removeAttribute('src');
+      if (!hide && !img.getAttribute('src')) img.src = img.dataset.src;
+    }
+  });
+  let none = box.querySelector('.empty-views');
+  const shown = box.querySelectorAll('.stage:not(.hidden)').length;
+  if (!shown && !none) {
+    none = el('div', 'empty-views', 'no panels shown — pick some with the show buttons above');
+    box.appendChild(none);
+  } else if (shown && none) none.remove();
+  layoutViews();
+}
+
+// Choose the column count that gives the shown panels the most picture area
+// in the space available. Cameras are about 16:9 or 4:3, the lidar plot is
+// square, so with two cameras and the lidar a wide window gets one row of
+// three, a squarer one two rows.
+function layoutViews() {
+  const box = document.getElementById('stages');
+  const panels = [...box.querySelectorAll('.stage:not(.hidden)')];
+  const n = Math.max(1, panels.length);
+  const W = box.clientWidth, H = box.clientHeight;
+  if (!W || !H) return;
+  const aspects = panels.map(p => {
+    if (p.dataset.view === 'lidar') return 1;
+    const c = CAMERAS.find(c => 'cam' + c.index === p.dataset.view);
+    return c && c.width && c.height ? c.width / c.height : 4 / 3;
+  });
+  const CAP = 30, GAP = 10;     // caption bar height, grid gap
+  // Score = sum of log(area): every panel gets a fair share instead of the
+  // square lidar plot swallowing the screen because it has the most area.
+  const fit = (cw, ch, a) => { const w = Math.min(cw, ch * a); return Math.log(Math.max(1, w * (w / a))); };
+  // Plain grid: every panel the same size, filled row by row.
+  let best = { cols: 1, side: 0 }, bestArea = -Infinity;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const cw = (W - GAP * (cols - 1)) / cols;
+    const ch = (H - GAP * (rows - 1)) / rows - CAP;
+    if (cw <= 0 || ch <= 0) continue;
+    let area = 0;
+    aspects.forEach(a => { area += fit(cw, ch, a); });
+    // An empty cell is wasted screen: count it against the layout.
+    if (rows * cols > n) area -= 0.15 * (rows * cols - n);
+    if (area > bestArea + 1e-3) { bestArea = area; best = { cols, side: 0 }; }
+  }
+  // Lidar as a full-height column on the right, cameras gridded to its left.
+  // The plot is square, so its column is as wide as the panel is tall.
+  const lidarShown = panels.some(p => p.dataset.view === 'lidar');
+  const camAspects = aspects.filter((_, i) => panels[i].dataset.view !== 'lidar');
+  if (lidarShown && camAspects.length) {
+    // Try a range of widths for the lidar column, up to square.
+    for (let f = 0.3; f <= 0.601; f += 0.05) {
+    const side = Math.round(Math.min(H - CAP, W * f));
+    const rest = W - side - GAP;
+    for (let cols = 1; cols <= camAspects.length && rest > 0; cols++) {
+      const rows = Math.ceil(camAspects.length / cols);
+      const cw = (rest - GAP * (cols - 1)) / cols;
+      const ch = (H - GAP * (rows - 1)) / rows - CAP;
+      if (cw <= 0 || ch <= 0) continue;
+      let area = fit(side, H - CAP, 1);
+      camAspects.forEach(a => { area += fit(cw, ch, a); });
+      if (rows * cols > camAspects.length) area -= 0.15 * (rows * cols - camAspects.length);
+      if (area > bestArea + 1e-3) { bestArea = area; best = { cols, side, rows }; }
+    }
+    }
+  }
+  const lidarStage = document.getElementById('stageLidar');
+  if (best.side) {
+    box.style.gridTemplateColumns =
+      'repeat(' + best.cols + ', minmax(0, 1fr)) ' + best.side + 'px';
+    box.style.gridTemplateRows = 'repeat(' + best.rows + ', minmax(0, 1fr))';
+    if (lidarStage) { lidarStage.style.gridColumn = '-2 / -1';
+                      lidarStage.style.gridRow = '1 / -1'; }
+  } else {
+    const rows = Math.ceil(n / best.cols);
+    box.style.gridTemplateColumns = 'repeat(' + best.cols + ', minmax(0, 1fr))';
+    box.style.gridTemplateRows = 'repeat(' + rows + ', minmax(0, 1fr))';
+    if (lidarStage) { lidarStage.style.gridColumn = ''; lidarStage.style.gridRow = ''; }
+  }
+  requestAnimationFrame(lidRedraw);
+}
+window.addEventListener('resize', layoutViews);
+document.addEventListener('fullscreenchange', () => setTimeout(layoutViews, 50));
+
 function renderStages() {
   const box = document.getElementById('stages');
-  box.className = 'stages' + (CAMERAS.length < 2 ? ' solo' : '');
-  box.style.setProperty('--ncam', String(Math.max(1, CAMERAS.length)));
+  box.className = 'stages';
   box.innerHTML = '';
 
   CAMERAS.forEach(c => {
     const stage = el('figure', 'stage');
     stage.id = 'stage' + c.index;
+    stage.dataset.view = 'cam' + c.index;
 
-    const cap = el('figcaption', 'cap');
+    const cap = el('figcaption', 'cap one');
+    const info = el('span', 'info');
+    const btns = el('span', 'btns');
     const shot = el('div', 'shot');
     const img = document.createElement('img');
-    img.src = '/video/' + c.index;
+    img.dataset.src = '/video/' + c.index;   // applyViews() sets src if shown
     img.alt = 'Live feed from ' + c.name;
     shot.appendChild(img);
 
@@ -396,40 +539,88 @@ function renderStages() {
       + c.name));
     shot.appendChild(dead);
 
-    cap.appendChild(el('span', 'who', c.name));
-    if (c.sensor) cap.appendChild(el('span', 'sensor', c.sensor));
+    info.appendChild(el('span', 'who', c.name));
+    if (c.sensor) info.appendChild(el('span', 'sensor', c.sensor));
     // Configured size until the first frame arrives; the poll then overwrites
     // it with the size of what is actually streaming (status "frame").
     const res = el('span', 'sensor', c.width + '×' + c.height);
     res.id = 'capRes' + c.index;
     res.title = 'size of the streamed frame';
-    cap.appendChild(res);
+    info.appendChild(res);
 
     const fps = el('span', 'num', '–');
     fps.id = 'capFps' + c.index;
-    cap.appendChild(fps);
-    cap.appendChild(el('span', 'sensor', 'fps'));
+    info.appendChild(fps);
+    info.appendChild(el('span', 'sensor', 'fps'));
 
     const badge = el('span', 'badge off', 'stream');
     badge.id = 'capBadge' + c.index;
-    cap.appendChild(badge);
-
-    cap.appendChild(el('span', 'spacer'));
+    info.appendChild(badge);
 
     const snap = el('button', null, 'snap');
     snap.onclick = () => saveSnapshot(c.index);
-    cap.appendChild(snap);
+    btns.appendChild(snap);
 
     const full = el('button', null, 'full');
     full.title = 'this camera full screen (Esc to leave)';
     full.onclick = () => toggleFull(stage);
-    cap.appendChild(full);
+    btns.appendChild(full);
+    cap.appendChild(info);
+    cap.appendChild(btns);
     img.addEventListener('dblclick', () => toggleFull(stage));
 
     stage.appendChild(cap);      // identity first, then the picture
     stage.appendChild(shot);
     box.appendChild(stage);
   });
+
+  box.appendChild(buildLidarStage());
+  renderViewBar();
+  applyViews();
+}
+
+// The lidar as a panel of its own, same frame as a camera so it tiles beside
+// them and goes full screen the same way.
+function buildLidarStage() {
+  const stage = el('figure', 'stage lidar-stage');
+  stage.id = 'stageLidar';
+  stage.dataset.view = 'lidar';
+  const cap = el('figcaption', 'cap one');
+  const info = el('span', 'info');
+  info.appendChild(el('span', 'who', 'lidar'));
+  const st = el('span', 'sensor', '–'); st.id = 'lpState'; info.appendChild(st);
+  info.appendChild(el('span', 'sensor', 'ahead'));
+  const ah = el('span', 'val', '–'); ah.id = 'lpAhead'; info.appendChild(ah);
+  const hv = el('span', 'sensor', ''); hv.id = 'lpHover'; info.appendChild(hv);
+  cap.appendChild(info);
+  const btns = el('span', 'btns');
+  const zin = el('button', null, '−');
+  zin.title = 'zoom in (or scroll on the plot)';
+  zin.onclick = () => lidZoom(-1);
+  const zout = el('button', null, '+');
+  zout.title = 'zoom out';
+  zout.onclick = () => lidZoom(1);
+  const rng = el('span', 'val', ''); rng.id = 'lpRange';
+  btns.appendChild(zin); btns.appendChild(rng); btns.appendChild(zout);
+  const full = el('button', null, 'full');
+  full.title = 'lidar full screen (Esc to leave)';
+  full.onclick = () => toggleFull(stage);
+  btns.appendChild(full);
+  cap.appendChild(btns);
+
+  const shot = el('div', 'shot');
+  const cv = document.createElement('canvas');
+  cv.className = 'lidar';
+  cv.id = 'lidarCanvas';
+  cv.addEventListener('wheel', e => { e.preventDefault(); lidZoom(e.deltaY > 0 ? 1 : -1); },
+                      { passive: false });
+  cv.addEventListener('mousemove', e => lidHover(e));
+  cv.addEventListener('mouseleave', () => { lidMouse = null; lidSet('lpHover', ''); });
+  cv.addEventListener('dblclick', () => toggleFull(stage));
+  shot.appendChild(cv);
+  stage.appendChild(cap);
+  stage.appendChild(shot);
+  return stage;
 }
 
 // One element at a time: a stage (that camera alone) or the stages grid
@@ -457,17 +648,19 @@ function enterFull(target) {
 }
 document.getElementById('fullBtn').onclick = () => toggleFull(document.getElementById('stages'));
 
-(function wideInit() {
-  const btn = document.getElementById('wideBtn');
+(function sideInit() {
+  const btn = document.getElementById('sideBtn');
   const apply = on => {
-    document.body.classList.toggle('wide', on);
+    document.body.classList.toggle('noside', !on);
     btn.classList.toggle('on', on);
-    try { localStorage.setItem('ht_wide', on ? '1' : '0'); } catch (e) { /* private mode */ }
+    try { localStorage.setItem('ht_side', on ? '1' : '0'); } catch (e) { /* private mode */ }
+    layoutViews();
   };
-  let on = false;
-  try { on = localStorage.getItem('ht_wide') === '1'; } catch (e) { /* private mode */ }
-  apply(on);
-  btn.onclick = () => apply(!document.body.classList.contains('wide'));
+  let on = true;
+  try { on = localStorage.getItem('ht_side') !== '0'; } catch (e) { /* private mode */ }
+  btn.onclick = () => apply(document.body.classList.contains('noside'));
+  // Defer: layoutViews() needs the lidar helpers defined further down.
+  setTimeout(() => apply(on), 0);
 })();
 
 // ---------- per-camera controls ----------
@@ -1043,9 +1236,50 @@ async function pollFollow() {
 // so the only unknown is the port. Everything here is read-only apart from
 // the two motor buttons.
 const LIDAR_BASE = location.protocol + '//' + location.hostname + ':8081';
-const lidCanvas = document.getElementById('lidarCanvas');
 const lidRangeIn = document.getElementById('lidRange');
 let lidFailed = 0;
+let lidLast = null;       // newest scan, so a resize or zoom can redraw at once
+let lidMouse = null;      // {x, y} over the plot, CSS pixels
+let lidGeom = null;       // {cx, cy, r, maxMm} of the last draw, for hover
+try { const v = Number(localStorage.getItem('ht_lidrange')); if (v >= 500) lidRangeIn.value = v; }
+catch (e) { /* private mode */ }
+
+function lidMax() { return Math.max(500, Number(lidRangeIn.value) || 5000); }
+function lidRedraw() { lidDraw(lidLast, lidMax()); }
+lidRangeIn.addEventListener('change', () => {
+  try { localStorage.setItem('ht_lidrange', String(lidMax())); } catch (e) {}
+  lidRedraw();
+});
+
+// Zoom in 0.5 m steps up to 3 m, then 1 m steps.
+function lidZoom(dir) {
+  let v = lidMax();
+  const step = (dir > 0 ? v >= 3000 : v > 3000) ? 1000 : 500;
+  v = Math.min(12000, Math.max(500, v + dir * step));
+  lidRangeIn.value = v;
+  try { localStorage.setItem('ht_lidrange', String(v)); } catch (e) {}
+  lidRedraw();
+}
+
+function lidHover(e) {
+  const r = e.target.getBoundingClientRect();
+  lidMouse = { x: e.clientX - r.left, y: e.clientY - r.top };
+  lidRedraw();
+}
+
+// Near red, through yellow and green, to far blue: the same scale the camera
+// overlay uses, so a dot means the same distance in both.
+function lidColour(mm, maxMm) {
+  const x = Math.max(0, Math.min(1, mm / maxMm));
+  return 'hsl(' + Math.round(x * 235) + ',90%,55%)';
+}
+
+// The array the camera overlay uses (lidar_src), falling back to raw.
+function lidArray(scan) {
+  const src = document.getElementById('lidSrc').value;
+  const a = scan[src];
+  return (a && a.length === 360) ? a : (scan.dist || []);
+}
 
 function lidSet(id, text, color) {
   const el = document.getElementById(id);
@@ -1054,56 +1288,142 @@ function lidSet(id, text, color) {
   el.style.color = color || '';
 }
 
-// Polar plot, 0 degrees up. Rings every metre, labelled on the vertical so a
-// distance can be read off without counting them.
+// Top-down plot, robot forward up, angles clockwise as the daemon reports
+// them. Fills whatever rectangle the panel has: the plot circle is sized to
+// the shorter side and the corners show the range beyond it.
+const CAM_FOV_COLOURS = ['#2fb8c8', '#b07cf0', '#e0a030', '#e06c9f'];
 function lidDraw(scan, maxMm) {
-  const cv = lidCanvas, ctx = cv.getContext('2d');
+  const cv = document.getElementById('lidarCanvas');
+  if (!cv || !cv.clientWidth || !cv.clientHeight) return;
+  const ctx = cv.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const size = Math.max(160, Math.round(cv.clientWidth));
-  if (cv.width !== Math.round(size * dpr)) {
-    cv.width = cv.height = Math.round(size * dpr);
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, size, size);
-  const cx = size / 2, cy = size / 2, r = size / 2 - 12;
-
-  ctx.strokeStyle = '#1b2027';
-  ctx.fillStyle = '#4c545e';
-  ctx.font = '9px ui-monospace, monospace';
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2, r = Math.min(W, H) / 2 - 14;
+  const reach = Math.hypot(W, H) / 2;          // to the corners
+  const px = mm => r * mm / maxMm;
+  lidGeom = { cx, cy, r, maxMm };
+  const big = Math.min(W, H) > 420;
+  const fs = big ? 11 : 9;
+  ctx.font = fs + 'px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.lineWidth = 1;
-  for (let mm = 1000; mm <= maxMm; mm += 1000) {
-    const rr = r * mm / maxMm;
-    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillText((mm / 1000) + 'm', cx + 2, cy - rr - 2);
-  }
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - r); ctx.lineTo(cx, cy + r);
-  ctx.moveTo(cx - r, cy); ctx.lineTo(cx + r, cy);
-  ctx.stroke();
-  ctx.fillText('0', cx + 3, cy - r + 9);
 
-  if (!scan) return;
-  const d = scan.dist || [];
+  // Each camera's field of view, from the lidar_yaw and hfov the overlay
+  // uses: a wrong wedge here is a wrong overlay there.
+  CAMERAS.forEach((c, i) => {
+    if (!c.hfov) return;
+    const col = CAM_FOV_COLOURS[i % CAM_FOV_COLOURS.length];
+    const yaw = (Number(c.lidar_yaw) || 0) * Math.PI / 180;
+    const half = Number(c.hfov) * Math.PI / 360;
+    // Canvas angle 0 is +x; ours is 0 = up, clockwise.
+    const a0 = yaw - half - Math.PI / 2, a1 = yaw + half - Math.PI / 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, reach, a0, a1); ctx.closePath();
+    ctx.globalAlpha = 0.07; ctx.fillStyle = col; ctx.fill();
+    ctx.globalAlpha = c.lidar_overlay ? 0.55 : 0.25; ctx.strokeStyle = col; ctx.stroke();
+    ctx.globalAlpha = 1;
+    const lx = cx + Math.sin(yaw) * (r - 18), ly = cy - Math.cos(yaw) * (r - 18);
+    ctx.fillStyle = col; ctx.textAlign = 'center';
+    ctx.fillText(c.name, lx, ly + 4);
+    ctx.textAlign = 'left';
+  });
+
+  // Range rings: every metre, every half metre when zoomed in close.
+  const ringStep = maxMm <= 2000 ? 500 : 1000;
+  ctx.strokeStyle = '#1d242c';
+  ctx.fillStyle = '#56606b';
+  for (let mm = ringStep; mm * r / maxMm < reach; mm += ringStep) {
+    const rr = px(mm);
+    ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+    ctx.strokeStyle = mm === maxMm ? '#2c3540' : '#1d242c'; ctx.stroke();
+    ctx.fillText((mm / 1000) + ' m', cx + 3, cy + rr - 3);
+  }
+  ctx.strokeStyle = '#1d242c';
+  ctx.beginPath();
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, H); ctx.moveTo(0, cy); ctx.lineTo(W, cy);
+  ctx.stroke();
+  ctx.fillStyle = '#56606b';
+  ctx.fillText('front', cx + 4, 12);
+
+  // The robot: a small arrowhead pointing forward.
+  ctx.fillStyle = '#e6edf3';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 5, cy + 5); ctx.lineTo(cx, cy + 2);
+  ctx.lineTo(cx - 5, cy + 5); ctx.closePath(); ctx.fill();
+
+  if (!scan) {
+    ctx.fillStyle = '#e2534a'; ctx.textAlign = 'center';
+    ctx.fillText('no scan from the lidar daemon', cx, cy + 28);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  const d = lidArray(scan);
+  const dot = big ? 2.2 : 1.5;
+  let near = null, nearA = 0;
+  const pts = [];
   for (let a = 0; a < d.length; a++) {
     const mm = d[a];
     if (mm == null || mm <= 0) continue;           // -1 stale, 0 no return
-    const t = a * Math.PI / 180;
-    const rr = r * Math.min(mm, maxMm) / maxMm;
-    const x = cx + Math.sin(t) * rr, y = cy - Math.cos(t) * rr;
-    // Beyond the chosen range the point is real but clamped: draw it dim on
-    // the rim rather than dropping it, so a wide-open room still looks open.
-    // The forward 30 degrees are amber purely so the front of the robot is
-    // identifiable at a glance — it is not a warning.
-    ctx.fillStyle = mm > maxMm ? '#2c3740'
-                  : (a <= 15 || a >= 345) ? '#d9a441' : '#39d98a';
-    ctx.fillRect(x - 1, y - 1, 2, 2);
+    pts.push([a, mm]);
+    if (near === null || mm < near) { near = mm; nearA = a; }
   }
-  ctx.fillStyle = '#e6edf3';
-  ctx.beginPath(); ctx.arc(cx, cy, 2.5, 0, Math.PI * 2); ctx.fill();
+  // Join neighbouring returns that are close together into a faint outline,
+  // which reads as walls and furniture rather than dust.
+  ctx.strokeStyle = 'rgba(120,140,160,0.25)';
+  ctx.beginPath();
+  for (let i = 0; i < pts.length; i++) {
+    const [a, mm] = pts[i], [pa, pmm] = pts[(i + pts.length - 1) % pts.length];
+    const t = a * Math.PI / 180, pt = pa * Math.PI / 180;
+    const x = cx + Math.sin(t) * px(mm), y = cy - Math.cos(t) * px(mm);
+    const gapA = (a - pa + 360) % 360;
+    if (gapA <= 2 && Math.abs(mm - pmm) < Math.max(150, 0.08 * mm)) {
+      ctx.moveTo(cx + Math.sin(pt) * px(pmm), cy - Math.cos(pt) * px(pmm));
+      ctx.lineTo(x, y);
+    }
+  }
+  ctx.stroke();
+  pts.forEach(([a, mm]) => {
+    const t = a * Math.PI / 180;
+    const x = cx + Math.sin(t) * px(mm), y = cy - Math.cos(t) * px(mm);
+    if (x < -2 || y < -2 || x > W + 2 || y > H + 2) return;
+    ctx.fillStyle = mm > maxMm ? '#3a4652' : lidColour(mm, maxMm);
+    ctx.beginPath(); ctx.arc(x, y, dot, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // The nearest return, ringed and labelled.
+  if (near !== null) {
+    const t = nearA * Math.PI / 180;
+    const x = cx + Math.sin(t) * px(near), y = cy - Math.cos(t) * px(near);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(x, y, dot + 4, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 1;
+    const label = (near / 1000).toFixed(2) + ' m @ ' + nearA + '°';
+    const tw = ctx.measureText(label).width;
+    const lx = Math.min(Math.max(4, x + 9), W - tw - 8), ly = Math.max(fs + 4, y - 9);
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(lx - 3, ly - fs, tw + 6, fs + 5);
+    ctx.fillStyle = '#ffffff'; ctx.fillText(label, lx, ly);
+  }
+
+  // Hover readout: bearing and distance under the pointer, plus the return
+  // on that bearing.
+  if (lidMouse) {
+    const dx = lidMouse.x - cx, dy = cy - lidMouse.y;
+    const bearing = Math.round((Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360) % 360;
+    const dist = Math.hypot(dx, dy) * maxMm / r;
+    const hit = d[bearing];
+    lidSet('lpHover', bearing + '° ' + (dist / 1000).toFixed(2) + ' m' +
+           (hit > 0 ? '  return ' + (hit / 1000).toFixed(2) + ' m' : ''));
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(lidMouse.x, lidMouse.y); ctx.stroke();
+  }
 }
 
 function lidStats(scan) {
-  const d = scan.dist || [];
+  const d = lidArray(scan);
   let near = null, nearA = 0, ahead = null;
   for (let a = 0; a < d.length; a++) {
     const mm = d[a];
@@ -1112,8 +1432,11 @@ function lidStats(scan) {
     if ((a <= 15 || a >= 345) && (ahead === null || mm < ahead)) ahead = mm;
   }
   const fmt = mm => mm === null ? 'clear' : (mm / 1000).toFixed(2) + ' m';
-  lidSet('lidAhead', fmt(ahead), ahead !== null && ahead < 400 ? '#e2534a' : '');
-  lidSet('lidNear', near === null ? 'clear' : fmt(near) + ' at ' + nearA + '\u00b0');
+  const aheadCol = ahead !== null && ahead < 400 ? '#e2534a' : '';
+  const nearTxt = near === null ? 'clear' : fmt(near) + ' at ' + nearA + '\u00b0';
+  lidSet('lidAhead', fmt(ahead), aheadCol);
+  lidSet('lidNear', nearTxt);
+  lidSet('lpAhead', fmt(ahead), aheadCol);
 }
 
 async function lidControl(motor) {
@@ -1126,20 +1449,23 @@ async function lidControl(motor) {
 }
 
 async function pollLidar() {
-  const maxMm = Math.max(500, Number(lidRangeIn.value) || 5000);
+  const maxMm = lidMax();
+  lidSet('lpRange', (maxMm / 1000) + ' m');
   try {
     const r = await fetch(LIDAR_BASE + '/scan', { cache: 'no-store' });
     const s = await r.json();
     lidFailed = 0;
     const rates = s.rates || {};
-    lidSet('lidState',
+    const state = (
            !s.ok ? 'serial: ' + (s.serial_error || 'error')
                  // motor is only what the daemon last asked for; spinning is
                  // whether revolutions are actually arriving. An unpowered
                  // scanner swallows startlds$ and looks "running".
                  : !s.spinning ? 'not spinning — check power'
-                 : 'running, ' + (rates.revs || 0) + ' rev/s',
-           (!s.ok || !s.spinning) ? '#e2534a' : '#39d98a');
+                 : 'running, ' + (rates.revs || 0) + ' rev/s');
+    const stateCol = (!s.ok || !s.spinning) ? '#e2534a' : '#39d98a';
+    lidSet('lidState', state, stateCol);
+    lidSet('lpState', state.replace(/, .*/, ''), stateCol);
     lidSet('lidRpm', s.rpm ? s.rpm.toFixed(0) + (s.rpm_reported ? '  (says ' + s.rpm_reported.toFixed(0) + ')' : '') : '–');
     // Half the samples flagged is ordinary indoors; all of them means the
     // laser is blocked or everything is out of range.
@@ -1154,12 +1480,15 @@ async function pollLidar() {
            (rates.checksum_bad || 0) > 0 ? '#e2534a' : '');
     lidSet('lidFresh', s.points_fresh + ' / 360',
            s.points_fresh < 300 ? '#e2534a' : '');
+    lidLast = s;
     lidDraw(s, maxMm);
     lidStats(s);
   } catch (e) {
     lidFailed++;
     lidSet('lidState', 'daemon not reachable on :8081', '#e2534a');
-    ['lidAhead', 'lidNear', 'lidRpm', 'lidInvalid', 'lidPkts', 'lidBad', 'lidFresh']
+    lidSet('lpState', 'daemon not reachable on :8081', '#e2534a');
+    lidLast = null;
+    ['lpAhead', 'lidAhead', 'lidNear', 'lidRpm', 'lidInvalid', 'lidPkts', 'lidBad', 'lidFresh']
       .forEach(id => lidSet(id, '–'));
     lidDraw(null, maxMm);
   }
@@ -1168,10 +1497,10 @@ async function pollLidar() {
   setTimeout(pollLidar, lidFailed > 2 ? 5000 : 200);
 }
 
-document.getElementById('lidSrc').onchange = e =>
+document.getElementById('lidSrc').onchange = e => (lidRedraw(),
   fetch('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
                         body: JSON.stringify({lidar_src: e.target.value})})
-    .catch(() => toast('update failed'));
+    .catch(() => toast('update failed')));
 document.getElementById('lidMax').onchange = e => {
   const v = parseInt(e.target.value, 10);
   if (!(v >= 200 && v <= 16000)) { toast('lidar_max_mm: 200 to 16000'); return; }
