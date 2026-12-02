@@ -1327,7 +1327,10 @@ function lidDraw(scan, maxMm) {
     ctx.globalAlpha = 1;
     const lx = cx + Math.sin(yaw) * (r - 18), ly = cy - Math.cos(yaw) * (r - 18);
     ctx.fillStyle = col; ctx.textAlign = 'center';
-    ctx.fillText(c.name, lx, ly + 4);
+    // Cameras pointing the same way share a wedge: stack their names.
+    const same = CAMERAS.slice(0, i).filter(o => o.hfov &&
+      Math.abs(((Number(o.lidar_yaw) || 0) - (Number(c.lidar_yaw) || 0) + 540) % 360 - 180) < 10).length;
+    ctx.fillText(c.name, lx, ly + 4 + same * (fs + 4));
     ctx.textAlign = 'left';
   });
 
