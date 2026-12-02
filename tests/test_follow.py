@@ -130,6 +130,16 @@ class FollowerTest(unittest.TestCase):
         self.assertAlmostEqual(rx, -x); self.assertAlmostEqual(ry, -y)
         self.assertEqual(self.f.cfg.rear_cameras, (0,))
 
+    def test_invert_steer_negates_steer_only(self):
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)   # far, right of frame
+        x, y = self.f.current()
+        self.f.apply({"invert_steer": True})
+        self.clock.t += 0.1
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        ix, iy = self.f.current()
+        self.assertAlmostEqual(ix, -x); self.assertAlmostEqual(iy, y)
+        self.assertTrue(self.f.cfg.invert_steer)
+
     def test_stale_detections_hold_still(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
         self.assertNotEqual(self.f.current(), (0.0, 0.0))

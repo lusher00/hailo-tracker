@@ -411,8 +411,14 @@ PAGE = """<!DOCTYPE html>
         <label class="row"><span>rear_cameras</span>
           <input type="text" id="fRear" placeholder="1" autocomplete="off"
                  title="camera indices that look backward: steer and drive are negated when following from one"></label>
+        <label class="row"><span>invert_steer</span>
+          <input type="checkbox" id="fInvSteer"
+                 title="negate the turn command for every camera: the Bone turns the other way to the picture"></label>
         <div id="fFields"></div>
-        <div class="hint">The Pi only proposes. The Bone applies it only while its
+        <div class="hint">rear_cameras negates steer and drive for a camera
+          that looks backward; invert_steer negates only steer, for every
+          camera, when the Bone's turn direction is opposite to the picture's.
+          The Pi only proposes. The Bone applies it only while its
           Pi-drive gate is open and the stick is centred; no commands are sent
           while the Bone link is down. A higher-ranked class takes over from a
           lower one. <b>animal</b> = any animal. Picking a Follow camera turns
@@ -1340,6 +1346,8 @@ function fillFollowConfig(cfg) {
   if (act !== cl) cl.value = (cfg.classes || []).join(', ');
   const rc = document.getElementById('fRear');
   if (rc && act !== rc) rc.value = (cfg.rear_cameras || []).join(', ');
+  const inv = document.getElementById('fInvSteer');
+  if (inv && act !== inv) inv.checked = !!cfg.invert_steer;
   const cam = document.getElementById('fCamera');
   if (cam && act !== cam) setFollowCamera(cam, cfg.camera);
   FOLLOW_FIELDS.forEach(([k]) => {
@@ -1377,6 +1385,8 @@ function buildFollow(cfg) {
     e => pushFollow({ classes: e.target.value }));
   document.getElementById('fRear').addEventListener('change',
     e => pushFollow({ rear_cameras: e.target.value }));
+  document.getElementById('fInvSteer').addEventListener('change',
+    e => pushFollow({ invert_steer: e.target.checked }));
   followBuilt = true;
 }
 

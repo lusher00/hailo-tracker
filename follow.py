@@ -39,7 +39,7 @@ CLASS_GROUPS = {
 # restart with following enabled does not move the robot by itself.
 PERSISTED = ("enabled", "classes", "camera", "target_size", "steer_gain", "drive_gain",
              "max_steer", "max_drive", "deadband", "ttl_ms", "lost_s", "lock_hold_s",
-             "announce", "announce_volume", "rear_cameras")
+             "announce", "announce_volume", "rear_cameras", "invert_steer")
 
 
 @dataclass
@@ -63,6 +63,11 @@ class FollowConfig:
     # robot, so steer and drive are both negated: "toward it" is reverse, and
     # "right of frame" is the robot's left.
     rear_cameras: tuple = ()
+    # The Bone's turn sign, independent of any camera: on the balance bot a
+    # positive turn command yaws the robot the opposite way to "target right
+    # of frame", while the drive sign already agrees. Applied after
+    # rear_cameras.
+    invert_steer: bool = False
     sound_dir: str = "/usr/local/share/robot-link/sounds"   # <class>.wav here is played instead of TTS
     socket_path: str = "/run/robot-link/pi.sock"
     state_file: str = ""          # where UI changes are saved ("" = don't)
@@ -90,6 +95,7 @@ class FollowConfig:
         raw = env("FOLLOW_REAR_CAMERAS", None)
         if raw is not None:
             c.rear_cameras = _cameras(raw)
+        c.invert_steer = env("FOLLOW_INVERT_STEER", c.invert_steer, bool)
         c.sound_dir = env("FOLLOW_SOUND_DIR", c.sound_dir)
         c.socket_path = env("ROBOT_LINK_SOCKET", c.socket_path)
         c.state_file = env("FOLLOW_STATE_FILE", default_state_file)
@@ -136,6 +142,7 @@ class FollowConfig:
         self.lost_s = min(max(float(self.lost_s), 0.1), 5.0)
         self.lock_hold_s = min(max(float(self.lock_hold_s), 0.0), 10.0)
         self.announce = bool(self.announce)
+        self.invert_steer = bool(self.invert_steer)
         self.announce_volume = min(max(int(round(float(self.announce_volume))), 0), 100)
         self.rear_cameras = _cameras(self.rear_cameras)
         self.steer_gain = float(self.steer_gain)
@@ -380,6 +387,8 @@ class Follower:
                 x, y, err_x, area = compute_command(chosen.box, frame_w, frame_h, cfg)
                 if cfg.camera in cfg.rear_cameras:
                     x, y = -x, -y
+                if cfg.invert_steer:
+                    x = -x
                 self.target = {"id": chosen.id, "class": chosen.class_name,
                                "offset": round(err_x, 3), "size": round(area, 4)}
                 self.command = (x, y)
@@ -470,7 +479,7 @@ class Follower:
                     value = _classes(value)
                 elif key == "rear_cameras":
                     value = _cameras(value)
-                elif key in ("enabled", "announce"):
+                elif key in ("enabled", "announce", "invert_steer"):
                     value = value in (True, 1, "1", "true", "on", "yes")
                 if getattr(self.cfg, key) != value:
                     setattr(self.cfg, key, value)
