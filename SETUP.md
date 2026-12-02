@@ -321,6 +321,20 @@ Too dark → raise `CAM_GAIN` to 4 or 6 before lengthening the shutter; a longer
 
 Outdoors → clear `CAM_SHUTTER` and `CAM_GAIN` entirely and let the ISP handle the range.
 
+**On the balance bot, use auto exposure.** On 2026-12-02 both cameras were very dark
+in a well-lit room with the 20000 µs / gain 2 defaults (mean brightness 36 and 21 out
+of 255). Clearing shutter and gain on both cameras brought them to 97 and 93 with no
+fps loss (about 12 and 8 fps at 1332×990 and 1536×864). That is now saved in the
+Pi's `cameras.json`. To set it from the command line:
+
+```bash
+curl -X POST http://rp5-ubuntu.local:8080/api/config -H 'Content-Type: application/json' \
+  -d '{"cameras":{"0":{"shutter":"","gain":""},"1":{"shutter":"","gain":""}}}'
+```
+
+`cameras.json` overrides the env file, so changing `CAM_SHUTTER` in `hailo-tracker.env`
+has no effect while `cameras.json` holds a value.
+
 Fixed scene (a bowl, a doorway) → `CAM_AUTOFOCUS=manual` plus `CAM_LENS_POSITION` for the distance. Manual AF *without* a lens position is the most common cause of a permanently blurry stream. (This is a Camera Module 3 concern; an HQ Camera is focused by hand at the lens.)
 
 ## 2. Threshold and stability
