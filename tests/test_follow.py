@@ -119,7 +119,7 @@ class FollowerTest(unittest.TestCase):
         self.f.update(1, [T(3, box_at(0.5, 0.05))], W, H)
         self.assertIsNone(self.f.target)
 
-    def test_rear_camera_negates_both_axes(self):
+    def test_rear_camera_negates_drive_only(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)   # far, right of frame
         x, y = self.f.current()
         self.assertGreater(x, 0); self.assertGreater(y, 0)
@@ -127,7 +127,7 @@ class FollowerTest(unittest.TestCase):
         self.clock.t += 0.1
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
         rx, ry = self.f.current()
-        self.assertAlmostEqual(rx, -x); self.assertAlmostEqual(ry, -y)
+        self.assertAlmostEqual(rx, x); self.assertAlmostEqual(ry, -y)
         self.assertEqual(self.f.cfg.rear_cameras, (0,))
 
     def test_invert_steer_negates_steer_only(self):

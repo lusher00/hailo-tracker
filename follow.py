@@ -60,8 +60,10 @@ class FollowConfig:
     announce: bool = True         # say the class name on the Pi speaker when a new target is locked
     announce_volume: int = 100    # percent, 0..100, applied by robot-linkd per clip
     # Cameras that look backward. A target seen by one of these is behind the
-    # robot, so steer and drive are both negated: "toward it" is reverse, and
-    # "right of frame" is the robot's left.
+    # robot, so drive is negated: "toward it" is reverse. Steer is NOT: the
+    # robot yawing right pans every camera's picture the same way, whichever
+    # way the camera faces, so centring the target in a rear camera needs the
+    # same turn sign as in a front one.
     rear_cameras: tuple = ()
     # The Bone's turn sign, independent of any camera: on the balance bot a
     # positive turn command yaws the robot the opposite way to "target right
@@ -386,7 +388,7 @@ class Follower:
             else:
                 x, y, err_x, area = compute_command(chosen.box, frame_w, frame_h, cfg)
                 if cfg.camera in cfg.rear_cameras:
-                    x, y = -x, -y
+                    y = -y
                 if cfg.invert_steer:
                     x = -x
                 self.target = {"id": chosen.id, "class": chosen.class_name,
