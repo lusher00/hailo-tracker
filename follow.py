@@ -503,9 +503,15 @@ class Follower:
     def overlay(self):
         """What the video overlay needs, as one consistent snapshot."""
         with self._lock:
+            cmd = self.command if self.target else (0.0, 0.0)
+            # The same command in the picture's terms: arrow toward the
+            # target, bar up = closer. invert_steer and rear_cameras only
+            # convert it to the Bone's signs, so undo them for drawing.
+            vx = -cmd[0] if self.cfg.invert_steer else cmd[0]
+            vy = -cmd[1] if self.cfg.camera in self.cfg.rear_cameras else cmd[1]
             return {"enabled": self.cfg.enabled, "camera": self.cfg.camera,
                     "locked_id": self.locked_id if self.target else None,
-                    "command": self.command if self.target else (0.0, 0.0),
+                    "command": cmd, "view": (vx, vy),
                     "bone_up": self.bone_up, "sending": self.sending}
 
     def _why(self):

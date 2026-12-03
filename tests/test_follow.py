@@ -140,6 +140,15 @@ class FollowerTest(unittest.TestCase):
         self.assertAlmostEqual(ix, -x); self.assertAlmostEqual(iy, y)
         self.assertTrue(self.f.cfg.invert_steer)
 
+    def test_overlay_view_points_at_target(self):
+        self.f.apply({"invert_steer": True, "rear_cameras": "0"})
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)   # far, right of frame
+        ov = self.f.overlay()
+        x, y = ov["command"]
+        vx, vy = ov["view"]
+        self.assertLess(x, 0); self.assertLess(y, 0)       # Bone's signs
+        self.assertGreater(vx, 0); self.assertGreater(vy, 0)  # right, closer
+
     def test_stale_detections_hold_still(self):
         self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
         self.assertNotEqual(self.f.current(), (0.0, 0.0))

@@ -1166,7 +1166,8 @@ def draw_follow(frame, info, tracks):
         cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
         cv2.drawMarker(frame, (cx, cy), (0, 200, 255), cv2.MARKER_CROSS, 18, 2)
 
-    x, y = info["command"]
+    x, y = info["command"]            # as sent, in the Bone's signs (the text)
+    vx, vy = info.get("view", (x, y))  # in the picture's terms (the arrow and bar)
     base = (w // 2, h - 110)         # gauge sits above the text line
     span = w // 4
     if info["sending"]:
@@ -1175,11 +1176,11 @@ def draw_follow(frame, info, tracks):
         colour, state = (0, 0, 255), "NO BONE"
     else:
         colour, state = (0, 200, 255), "NOT SENDING"
-    # Steer: horizontal arrow, length = x. Drive: vertical bar, height = y.
-    tip = (base[0] + int(x * span), base[1])
+    # Steer: arrow toward the target. Drive: bar up = closing in.
+    tip = (base[0] + int(vx * span), base[1])
     if abs(tip[0] - base[0]) > 2:
         cv2.arrowedLine(frame, base, tip, colour, 3, tipLength=0.25)
-    bar = int(y * 80)
+    bar = int(vy * 80)
     cv2.rectangle(frame, (base[0] - 4, min(base[1], base[1] - bar)),
                   (base[0] + 4, max(base[1], base[1] - bar)), colour, -1)
     cv2.circle(frame, base, 5, colour, -1)
