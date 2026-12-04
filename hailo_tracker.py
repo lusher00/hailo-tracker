@@ -66,6 +66,7 @@ from events import EventLog, SnapshotStore, Webhook
 from follow import Follower, FollowConfig
 from scheduler import NpuScheduler
 import lidar_overlay
+import recorder
 import webui
 import services
 
@@ -632,6 +633,9 @@ SNAPSHOT_ON_DETECT = _env("SNAPSHOT_ON_DETECT", False, bool)
 SNAPSHOT_DIR       = _env("SNAPSHOT_DIR", os.path.join(HERE, "snapshots"))
 SNAPSHOT_MAX_FILES = _env("SNAPSHOT_MAX_FILES", 500, int)
 SNAPSHOT_COOLDOWN  = _env("SNAPSHOT_COOLDOWN", 30.0, float)
+# Recording the annotated stream (live switch in the web UI, always off at start).
+RECORD_DIR         = _env("RECORD_DIR", os.path.join(HERE, "recordings"))
+RECORD_MIN_FREE_MB = _env("RECORD_MIN_FREE_MB", 300, int)
 WEBHOOK_URL        = _env("WEBHOOK_URL", "")
 
 # How long a camera may sit open without producing a frame before saying so.
@@ -1249,6 +1253,8 @@ EVENTS = EventLog(EVENT_DB, EVENT_RETENTION_D, enabled=EVENT_LOG)
 SNAPSHOTS = SnapshotStore(SNAPSHOT_DIR, SNAPSHOT_MAX_FILES, SNAPSHOT_COOLDOWN,
                           enabled=SNAPSHOT_ON_DETECT)
 HOOK = Webhook(WEBHOOK_URL)
+# Writes the annotated JPEGs the draw threads already make; see recorder.py.
+RECORDER = recorder.Recorder(RECORD_DIR, min_free_mb=RECORD_MIN_FREE_MB, log=log)
 
 # Target following -> drive commands for the Bone via robot-linkd. Off until
 # enabled (FOLLOW_ENABLED=1 or POST /api/follow); the Bone gates it again.
@@ -1815,6 +1821,8 @@ class CameraPipeline:
 
         data = jpg.tobytes()
         self.publisher.publish(data)
+        # The same bytes, so recording costs a file write and no encode.
+        RECORDER.frame(self.index, data, (frame.shape[1], frame.shape[0]))
 
         with self._live_lock:
             self._live_tracks = live
@@ -2080,6 +2088,36 @@ def snapshots_list():
 @app.route("/snapshots/<path:name>")
 def snapshots_file(name):
     return send_from_directory(SNAPSHOT_DIR, name)
+
+
+# ---------------- recording ----------------
+
+@app.route("/api/record", methods=["GET", "POST"])
+def api_record():
+    """GET: status. POST {"on": true|false}: start or stop recording every
+    running camera's annotated stream."""
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        if "on" in body:
+            if body["on"]:
+                if not RECORDER.start():
+                    return jsonify({**RECORDER.status(), "ok": False}), 507
+            else:
+                RECORDER.stop()
+    return _no_cache(jsonify({**RECORDER.status(), "ok": True}))
+
+
+@app.route("/recordings")
+def recordings_list():
+    return _no_cache(jsonify(RECORDER.list()))
+
+
+@app.route("/recordings/<name>", methods=["GET", "DELETE"])
+def recordings_file(name):
+    if request.method == "DELETE":
+        return jsonify({"deleted": RECORDER.delete(name)})
+    return send_from_directory(RECORD_DIR, name, mimetype="video/quicktime",
+                               as_attachment=request.args.get("dl") == "1")
 
 
 # ---------------- config ----------------
@@ -2469,6 +2507,7 @@ def _shutdown_all(signum=None, _frame=None):
             pass
 
     FOLLOW.stop()           # one last explicit stop to the Bone
+    RECORDER.close()        # finish the open .mov so it plays
     EVENTS.close()          # flushes pending rows before we go
     HOOK.close()
     shutdown_hailo()
@@ -2509,6 +2548,7 @@ def main():
 
     configs = build_camera_configs()
     load_camera_state(configs)
+    RECORDER.recover()      # finish any recording a crash cut short
     init_hailo()
     start_cameras(configs)
     FOLLOW.start()

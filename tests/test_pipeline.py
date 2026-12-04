@@ -199,6 +199,7 @@ def main():
         "HEF_PATH": hef,
         "EVENT_DB": os.path.join(workdir, "events.db"),
         "SNAPSHOT_DIR": os.path.join(workdir, "snapshots"),
+        "RECORD_DIR": os.path.join(workdir, "recordings"),
         "SNAPSHOT_ON_DETECT": "true",
         "SNAPSHOT_COOLDOWN": "0",
         "TRACK_MIN_HITS": "2",
@@ -685,6 +686,44 @@ def main():
 
         status, health = get_json("/healthz")
         check("GET /healthz reports ok", status == 200 and health["ok"])
+
+        # ---------------- recording ----------------
+        print("\nRecording")
+        status, rec = get_json("/api/record")
+        check("recording is off at start", status == 200 and rec["recording"] is False)
+        status, rec = post_json("/api/record", {"on": True})
+        check("POST /api/record starts recording", status == 200 and rec["recording"])
+        time.sleep(2.5)
+        status, rec = get_json("/api/record")
+        check("recording writes frames for both cameras",
+              rec["bytes"] > 0 and {f["camera"] for f in rec["files"]} == {0, 1},
+              str(rec["files"]))
+        status, rec = post_json("/api/record", {"on": False})
+        check("POST /api/record stops recording", status == 200 and not rec["recording"])
+        files = []
+        for _ in range(20):
+            status, files = get_json("/recordings")
+            if len(files) >= 2:
+                break
+            time.sleep(0.25)
+        check("GET /recordings lists one .mov per camera",
+              len(files) == 2 and all(f["name"].endswith(".mov") for f in files),
+              str(files))
+        if files:
+            status, body, headers = get("/recordings/" + files[0]["name"])
+            check("a recording downloads as a finished QuickTime file",
+                  status == 200 and body[4:8] == b"ftyp" and b"moov" in body[-4096:]
+                  and headers["Content-Type"].startswith("video/quicktime"))
+            check("no .part files are left behind",
+                  not any(n.endswith(".part") for n in
+                          os.listdir(os.path.join(workdir, "recordings"))))
+            req = urllib.request.Request(BASE + "/recordings/" + files[-1]["name"],
+                                         method="DELETE")
+            with urllib.request.urlopen(req, timeout=10) as r:
+                check("DELETE /recordings/<name> removes it",
+                      json.loads(r.read())["deleted"] is True)
+        check("a path outside the recordings folder is refused",
+              status_of("/recordings/..%2Fevents.db") in (400, 404))
 
         # ---------------- shutdown ----------------
         print("\nShutdown")

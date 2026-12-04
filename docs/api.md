@@ -27,11 +27,19 @@
 | `/api/config` | GET current settings; POST to change them live, globally or per camera |
 | `/api/follow` | GET follow target, command and counters; POST to enable/disable or change follow settings |
 | `/api/snapshot` | POST to save the current frame to disk on demand |
+| `/api/record` | GET recording state (`recording`, `seconds`, `bytes`, open `files`, `dropped`, `stopped_why`, `free_mb`); POST `{"on": true}` / `{"on": false}` to start or stop recording every running camera. 507 if the disk is below `RECORD_MIN_FREE_MB` |
+| `/recordings` | Saved recordings, newest first: `name`, `bytes`, `mtime` |
+| `/recordings/<name>` | GET the `.mov` (`?dl=1` to download); DELETE removes it |
 
 ```bash
 curl -s http://<pi-ip>:8080/stats | python3 -m json.tool
 curl -s http://<pi-ip>:8080/events/summary | python3 -m json.tool
 curl -o cat.jpg http://<pi-ip>:8080/snapshot
+
+# Record a run, then fetch the newest file
+curl -X POST http://<pi-ip>:8080/api/record -H 'Content-Type: application/json' -d '{"on": true}'
+curl -X POST http://<pi-ip>:8080/api/record -H 'Content-Type: application/json' -d '{"on": false}'
+curl -s http://<pi-ip>:8080/recordings | python3 -m json.tool
 
 # Switch to cats-only without restarting
 curl -X POST http://<pi-ip>:8080/api/config \

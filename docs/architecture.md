@@ -46,6 +46,7 @@ Each camera has its own capture, decode, track and draw threads, tracker, stats 
 | `webui.py` | The browser UI (single self-contained page) |
 | `follow.py` | Target following: class ranking, drive command, robot-linkd client |
 | `scheduler.py` | NPU scheduling across cameras: 50/50 scan, focus on the best-ranked target |
+| `recorder.py` | Records the annotated stream to `.mov` files (Motion-JPEG, no re-encode) |
 | `lidar_overlay.py` | Lidar scan projected into a camera picture, and the poller for the lidar daemon |
 | `install.sh` / `uninstall.sh` | systemd service, udev rule, env file |
 | `download_model.sh` | Fetches the `.hef` |
@@ -57,5 +58,6 @@ Each camera has its own capture, decode, track and draw threads, tracker, stats 
 | `tools/pisvc.py` | Pi service console — status and restart for every daemon on the board |
 | `tools/install_keybindings.py` | Installs the VS Code shortcuts and terminal profiles |
 | `snapshots/` | Saved detection frames, if enabled |
+| `recordings/` | Recorded video — device-owned, gitignored, not rsynced |
 | `tests/` | Off-device test harness |
 | `doc/` | Diagrams |

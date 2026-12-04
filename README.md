@@ -56,10 +56,11 @@ The robot it rides on is documented in [balance_bot](https://github.com/lusher00
 - Live MJPEG stream, no app required
 - Control panel: typed confidence value, class picker, display toggles — all applied live (no sliders anywhere)
 - One encode shared by every connected client, so a second browser tab costs nothing
-- `/snapshot`, `/stats`, `/tracks`, `/events`, `/metrics`, `/healthz`
+- `/snapshot`, `/api/record`, `/recordings`, `/stats`, `/tracks`, `/events`, `/metrics`, `/healthz`
 
 **Recording**
 
+- Record button in the HUD (header **● rec**, or Overview → Recording): saves every running camera's annotated video — boxes, labels, Follow arrow, lidar dots, HUD — to a `.mov` on the Pi, live on/off, and lists the files to play, download or delete. It writes the JPEGs the stream already encodes, so it adds no encode work on the Pi; frames keep their real timing; a crash mid-recording is finished at the next start
 - SQLite event log — one row per visit, with duration and peak confidence
 - Auto-snapshot on new detection, with retention limits
 - Webhook POST on detection, for Home Assistant / Node-RED / whatever

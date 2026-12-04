@@ -36,6 +36,11 @@ PAGE = """<!DOCTYPE html>
   .pill { font-size: 11px; color: var(--dim); border: 1px solid var(--line);
           border-radius: 99px; padding: 2px 9px; white-space: nowrap; }
   .pill b { color: var(--fg); font-weight: 600; }
+  #recBtn.on { color: #fff; background: #c0392b; border-color: #e2534a; }
+  .recfiles { width: 100%; font-size: 11px; }
+  .recfiles td { padding: 2px 0; }
+  .recfiles a { color: var(--accent); text-decoration: none; margin-left: 8px; }
+  .recfiles a.del { color: #e2534a; }
   .spacer { margin-left: auto; }
   .mismatch { color: var(--warn, #e0a030); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block;
@@ -229,6 +234,7 @@ PAGE = """<!DOCTYPE html>
   <span class="spacer"></span>
   <span class="viewbar" id="viewBar" title="which panels to show"><span class="lbl">show</span></span>
   <button id="sideBtn" title="show or hide the settings column">settings</button>
+  <button id="recBtn" title="record every running camera, overlays and all, to a .mov on the Pi">&#9679; rec</button>
   <button id="fullBtn" title="all shown panels full screen (Esc to leave)">full</button>
   <span class="pill" id="hUptime">–</span>
 </header>
@@ -312,6 +318,23 @@ PAGE = """<!DOCTYPE html>
           <div><span class="k">Target</span><span id="ovTarget">–</span></div>
         </div>
         <div class="hint">Turning Follow on, and its gains, are on the Follow tab.</div>
+      </div>
+
+      <div class="card">
+        <h2>Recording</h2>
+        <label class="row"><span>Record</span>
+          <input type="checkbox" id="recOn"
+                 title="record every running camera, overlays and all"></label>
+        <div class="live">
+          <div><span class="k">State</span><span id="recState">–</span></div>
+          <div><span class="k">Size</span><span id="recSize">–</span></div>
+        </div>
+        <table class="recfiles"><tbody id="recFiles">
+          <tr><td class="empty">no recordings</td></tr></tbody></table>
+        <div class="hint">Records exactly what the video shows (boxes, labels,
+          Follow, lidar, HUD) at the stream's JPEG quality, one .mov per camera,
+          with real frame times. Plays in QuickTime and VLC. Stops by itself
+          below RECORD_MIN_FREE_MB free; always off after a restart.</div>
       </div>
 
       <div class="card">
@@ -1430,6 +1453,81 @@ async function pushFollow(patch) {
   } catch (e) { toast('follow update failed'); }
 }
 
+// ---------- recording ----------
+let recFilesSig = null;
+function fmtBytes(n) {
+  if (!n) return '0 MB';
+  return n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n / 1e6).toFixed(1) + ' MB';
+}
+function showRecord(r) {
+  const btn = document.getElementById('recBtn');
+  btn.classList.toggle('on', !!r.recording);
+  btn.innerHTML = r.recording ? '&#9679; ' + fmtDur(r.seconds) : '&#9679; rec';
+  document.getElementById('recOn').checked = !!r.recording;
+  const st = document.getElementById('recState');
+  st.textContent = r.recording
+    ? 'recording ' + fmtDur(r.seconds) + (r.dropped ? ', ' + r.dropped + ' dropped' : '')
+    : (r.stopped_why ? 'stopped: ' + r.stopped_why : 'off');
+  st.style.color = r.recording ? '#e2534a' : '';
+  document.getElementById('recSize').textContent = r.recording
+    ? fmtBytes(r.bytes) + (r.free_mb != null ? ' (' + (r.free_mb / 1000).toFixed(1) + ' GB free)' : '')
+    : '\u2013';
+}
+async function setRecord(on) {
+  try {
+    const r = await fetch('/api/record', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({on: on}) });
+    const j = await r.json();
+    showRecord(j);
+    if (!j.ok) toast('record: ' + (j.stopped_why || 'failed'));
+    else toast(on ? 'recording' : 'recording stopped');
+    setTimeout(pollRecordings, 1500);
+  } catch (e) { toast('record failed'); }
+}
+document.getElementById('recBtn').onclick =
+  () => setRecord(!document.getElementById('recBtn').classList.contains('on'));
+document.getElementById('recOn').addEventListener('change',
+  e => setRecord(e.target.checked));
+async function pollRecordings() {
+  try {
+    const list = await (await fetch('/recordings')).json();
+    const sig = list.map(f => f.name + ':' + f.bytes).join(',');
+    if (sig === recFilesSig) return;
+    recFilesSig = sig;
+    const body = document.getElementById('recFiles');
+    body.innerHTML = '';
+    if (!list.length) {
+      body.innerHTML = '<tr><td class="empty">no recordings</td></tr>';
+      return;
+    }
+    list.slice(0, 10).forEach(f => {
+      const tr = document.createElement('tr');
+      const td = el('td', null, f.name.replace('.mov', '') + ' \u00b7 ' + fmtBytes(f.bytes));
+      const url = '/recordings/' + encodeURIComponent(f.name);
+      const play = el('a', null, 'play'); play.href = url; play.target = '_blank';
+      const dl = el('a', null, 'download'); dl.href = url + '?dl=1';
+      const del = el('a', 'del', 'delete'); del.href = '#';
+      del.onclick = async ev => {
+        ev.preventDefault();
+        await fetch(url, {method: 'DELETE'});
+        recFilesSig = null; pollRecordings();
+      };
+      td.append(play, dl, del);
+      tr.appendChild(td); body.appendChild(tr);
+    });
+  } catch (e) { /* next poll */ }
+}
+async function pollRecord() {
+  try {
+    const r = await (await fetch('/api/record')).json();
+    const was = document.getElementById('recBtn').classList.contains('on');
+    showRecord(r);
+    if (was && !r.recording) setTimeout(pollRecordings, 1500);
+  } catch (e) { /* next poll */ }
+  setTimeout(pollRecord, 1000);
+}
+
 async function pollFollow() {
   try {
     const f = await (await fetch('/api/follow')).json();
@@ -1780,6 +1878,8 @@ document.querySelectorAll('.lidStopBtn').forEach(b => b.addEventListener('click'
   poll();
   pollFollow();
   pollLidar();
+  pollRecord();
+  pollRecordings();
 })();
 </script>
 </body>

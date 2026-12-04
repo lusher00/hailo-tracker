@@ -290,3 +290,34 @@ SHOW_ROI=true
 ```
 
 Coordinates are normalised 0–1, so they survive a resolution change. A detection counts only if its centre falls inside.
+
+### Recording video
+
+The **● rec** button in the HUD header, or the **Record** switch on
+Overview → Recording, starts and stops recording live. Every running camera
+gets its own file, `recordings/YYYYmmdd-HHMMSS_camN.mov`, and it holds exactly
+what the video panel shows: boxes, labels, IDs, trails, the Follow arrow and
+bar, lidar dots, ROI and the HUD line, at the stream's JPEG quality. The same
+card lists the newest ten files to play, download or delete.
+
+- **Cost**: the draw thread already encodes each annotated frame for
+  `/video`; the recorder writes those bytes from its own thread, so there is no
+  extra decode or encode, and a slow SD card drops frames from the file, never
+  from the stream (the count shows as *dropped*).
+- **Timing**: each frame keeps its real time, so playback runs at the speed
+  things happened even when the frame rate wandered.
+- **Size**: Motion-JPEG is big, roughly the stream's bandwidth — about
+  2–3 MB/s (8–10 GB an hour) for one 1280×720 camera at 30 fps and the default
+  quality 85. Lower `jpeg_quality` or the
+  resolution for long runs.
+- **Plays in** QuickTime and VLC. To shrink one for sharing, on the Mac:
+  `ffmpeg -i in.mov -c:v libx264 -crf 23 -pix_fmt yuv420p out.mp4`.
+- A resolution or rotation change mid-recording starts a new file.
+- If the tracker dies mid-recording, the next start finishes the file
+  (everything up to the last second).
+- Recording is always off after a restart.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `RECORD_DIR` | `recordings/` next to the script | where the files go. Excluded from the deploy rsync, so `--delete` never removes them |
+| `RECORD_MIN_FREE_MB` | 300 | won't start, and stops by itself, below this much free disk |
