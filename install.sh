@@ -26,7 +26,7 @@ fi
 
 if ! /usr/bin/python3 -c "import hailo_platform" >/dev/null 2>&1; then
     echo "Warning: hailo_platform not importable by /usr/bin/python3."
-    echo "         See SETUP.md — you need either 'sudo apt install hailo-all' (Pi OS)"
+    echo "         See docs/setup.md — you need either 'sudo apt install hailo-all' (Pi OS)"
     echo "         or the HailoRT source build (Ubuntu)."
 fi
 

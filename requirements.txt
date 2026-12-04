@@ -5,7 +5,7 @@
 #
 # hailo_platform comes from either:
 #   sudo apt install hailo-all              (Raspberry Pi OS)
-#   the HailoRT source build                (Ubuntu — see SETUP.md)
+#   the HailoRT source build                (Ubuntu — see docs/setup.md)
 #
 # This file exists for reference / non-Pi development environments only.
 

@@ -1,5 +1,7 @@
 # Complete Setup Guide
 
+[← back to README](../README.md)
+
 From a bare Raspberry Pi 5 to working detection.
 
 There are two routes, and which one you take depends on your OS. Pick one — don't mix them.
@@ -271,7 +273,7 @@ Reboot after editing.
 # Install the tracker
 
 Git lives on the Mac; the Pi gets an rsynced copy. From the Mac, run the VS Code
-task **pi: sync** (⌃⌘S) -- see the README's *Developing from the Mac* -- then on
+task **pi: sync** (⌃⌘S) -- see [Development](development.md#developing-from-the-mac) -- then on
 the Pi:
 
 ```bash
@@ -284,12 +286,12 @@ cd ~/hailo-tracker
 works the same; just do not mix the two on one Pi.)
 
 To have the tracker drive the robot, install robot-link's `robot-linkd` on the Pi
-as well (robot-link's `docs/DEPLOYMENT.md`) and read the README's *Following*
+as well (robot-link's `docs/DEPLOYMENT.md`) and read [Following](configuration.md#following)
 section.
 
 Open `http://<pi-ip>:8080`.
 
-Details and troubleshooting for this step are in [INSTALL.md](INSTALL.md).
+Details and troubleshooting for this step are in [Installation](install.md).
 
 ---
 

@@ -1,6 +1,8 @@
 # Installation
 
-This assumes HailoRT and the PCIe driver are already working. If they aren't, start with [SETUP.md](SETUP.md).
+[← back to README](../README.md)
+
+This assumes HailoRT and the PCIe driver are already working. If they aren't, start with [Setup](setup.md).
 
 Check first:
 
@@ -95,7 +97,7 @@ With a second module on the other CSI port you get a line per camera, and the ex
 
 ## Configuration
 
-Edit `hailo-tracker.env`, then restart. Every setting is listed there with a comment; see the [README](README.md#configuration) for the ones that matter most.
+Edit `hailo-tracker.env`, then restart. Every setting is listed there with a comment; see the [README](configuration.md) for the ones that matter most.
 
 ```bash
 nano hailo-tracker.env
@@ -104,7 +106,7 @@ sudo systemctl restart hailo-tracker
 
 Confidence, the class filter and the display toggles are also adjustable live in the web UI — handy for finding the right threshold. Those changes don't survive a restart; put anything permanent in the env file.
 
-Follow settings are the exception: changes made in the Follow card are saved to `follow.json` and win over the env file's `FOLLOW_*` lines (Follow itself always starts off). Following needs robot-link's `robot-linkd` running on the Pi; see the README's *Following* section.
+Follow settings are the exception: changes made in the Follow card are saved to `follow.json` and win over the env file's `FOLLOW_*` lines (Follow itself always starts off). Following needs robot-link's `robot-linkd` running on the Pi; see [Following](configuration.md#following).
 
 ## Uninstall
 
