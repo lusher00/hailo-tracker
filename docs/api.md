@@ -9,7 +9,7 @@
 | `/` | Web UI — every camera plus the control panel |
 | `/api/services` | GET: the Pi's daemons (state, enabled, cgroup CPU and memory, uptime) plus `board` — cores, cpu, load, memory, SoC temp, `vcgencmd get_throttled` decoded (including under-voltage *since boot*), wifi and RNDIS addresses, and robot-link's state read from its status file. POST `{"unit","action"}`: start/stop/restart one of hailo-tracker, robot-linkd, lidar. CORS-open — the bot dashboard that shows it is served from the Bone |
 | `/video` | MJPEG stream from camera 0. Drop into Home Assistant, VLC, or an `<img>` tag |
-| `/video/<n>` | MJPEG stream from camera `n` |
+| `/video/<n>` | MJPEG stream from camera `n` . While no new frame arrives, the last one is resent every 2 s, so the connection never goes silent |
 | `/snapshot` | Latest annotated frame from camera 0, single JPEG |
 | `/snapshot/<n>` | Latest annotated frame from camera `n` |
 | `/cameras` | Every per-camera setting, plus the sensor's available modes and the valid effect and white-balance values |

@@ -2026,9 +2026,14 @@ def mjpeg_stream(cam):
     last_sent = 0.0
 
     while not _shutdown.is_set():
-        seq, data = cam.publisher.wait_for(seq, timeout=5.0)
+        seq, data = cam.publisher.wait_for(seq, timeout=2.0)
         if data is None:
-            continue
+            # No new frame (camera reconfiguring, switched off, stalled):
+            # resend the last one so the connection never sits silent. The
+            # web UI treats 6 s without a frame as a dead feed and reconnects.
+            data = cam.publisher.latest()
+            if not data:
+                continue
         if min_interval:
             now = time.time()
             if now - last_sent < min_interval:

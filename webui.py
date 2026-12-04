@@ -538,6 +538,93 @@ function renderViewBar() {
   });
 }
 
+// ---- Live video feeds ----------------------------------------------------
+// A plain <img src="/video/N"> stops for good the first time its connection
+// ends -- Wi-Fi or Tailscale blip, a service restart, a deploy -- and only a
+// page refresh brings it back. So the stream is read with fetch() instead:
+// every frame is seen arriving, a feed that ends or goes quiet is reconnected
+// on its own, and a hidden panel or a background tab closes its connection
+// (Chrome allows only 6 per host, and stale streams used to eat them).
+const FEED_STALL_MS = 6000;      // the server resends a frame at least every 2 s
+const feeds = new Map();         // img -> {ctl, last, retry, timer, url}
+function feedStop(img) {
+  const f = feeds.get(img);
+  if (!f) return;
+  feeds.delete(img);
+  clearTimeout(f.timer);
+  try { f.ctl.abort(); } catch (e) {}
+}
+function feedStart(img) {
+  if (feeds.has(img) || document.hidden || !img.dataset.src) return;
+  const f = {ctl: new AbortController(), last: Date.now(), retry: 500, timer: null};
+  feeds.set(img, f);
+  feedRun(img, f);
+}
+function feedRestart(img) {
+  const f = feeds.get(img);
+  const retry = f ? f.retry : 500;
+  feedStop(img);
+  feedStart(img);
+  const g = feeds.get(img);
+  if (g) g.retry = retry;
+}
+async function feedRun(img, f) {
+  const HDR_END = [13, 10, 13, 10];
+  let buf = new Uint8Array(0);
+  const find = (seq, from) => {
+    outer: for (let i = from; i <= buf.length - seq.length; i++) {
+      for (let j = 0; j < seq.length; j++) if (buf[i + j] !== seq[j]) continue outer;
+      return i;
+    }
+    return -1;
+  };
+  try {
+    const r = await fetch(img.dataset.src, {signal: f.ctl.signal, cache: 'no-store'});
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    const reader = r.body.getReader();
+    for (;;) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const nb = new Uint8Array(buf.length + value.length);
+      nb.set(buf); nb.set(value, buf.length); buf = nb;
+      for (;;) {
+        const h = find(HDR_END, 0);
+        if (h < 0) break;
+        const head = new TextDecoder().decode(buf.subarray(0, h));
+        const m = /content-length:\\s*(\\d+)/i.exec(head);
+        if (!m) { buf = buf.subarray(h + 4); continue; }
+        const len = +m[1], start = h + 4;
+        if (buf.length < start + len) break;
+        const jpg = buf.slice(start, start + len);
+        buf = buf.slice(start + len);
+        const url = URL.createObjectURL(new Blob([jpg], {type: 'image/jpeg'}));
+        const old = f.url;
+        img.onload = () => { if (old) URL.revokeObjectURL(old); };
+        img.src = url;
+        f.url = url;
+        f.last = Date.now();
+        f.retry = 500;
+      }
+    }
+  } catch (e) { /* aborted or dropped: fall through to reconnect */ }
+  if (feeds.get(img) !== f) return;          // stopped or restarted meanwhile
+  f.timer = setTimeout(() => { if (feeds.get(img) === f) feedRestart(img); }, f.retry);
+  f.retry = Math.min(f.retry * 2, 5000);
+}
+setInterval(() => {
+  const now = Date.now();
+  feeds.forEach((f, img) => {
+    if (!img.isConnected) { feedStop(img); return; }
+    if (now - f.last > FEED_STALL_MS) { f.last = now; feedRestart(img); }
+  });
+}, 2000);
+document.addEventListener('visibilitychange', () => {
+  document.querySelectorAll('.stage img').forEach(img => {
+    if (document.hidden) feedStop(img);
+    else if (!img.closest('.stage.hidden')) feedStart(img);
+  });
+});
+
 // Show/hide panels, and stop the MJPEG stream of a hidden camera so it costs
 // the Pi nothing (an <img> with a live src keeps pulling frames even when not
 // displayed).
@@ -548,8 +635,7 @@ function applyViews() {
     s.classList.toggle('hidden', hide);
     const img = s.querySelector('img');
     if (img) {
-      if (hide && img.getAttribute('src')) img.removeAttribute('src');
-      if (!hide && !img.getAttribute('src')) img.src = img.dataset.src;
+      if (hide) feedStop(img); else feedStart(img);
     }
   });
   let none = box.querySelector('.empty-views');
@@ -633,6 +719,7 @@ window.addEventListener('resize', layoutViews);
 document.addEventListener('fullscreenchange', () => setTimeout(layoutViews, 50));
 
 function renderStages() {
+  [...feeds.keys()].forEach(feedStop);    // the old panels are about to go
   const box = document.getElementById('stages');
   box.className = 'stages';
   box.innerHTML = '';

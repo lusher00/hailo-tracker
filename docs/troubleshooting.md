@@ -99,6 +99,19 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 ls -l /dev/hailo0      # want crw-rw-rw-
 ```
 
+**Video panels freeze or go blank until you refresh** — fixed 2026-12-04. The
+panels used to be plain `<img src="/video/N">` tags, and a browser never
+reopens one of those after its connection ends: a Wi-Fi or Tailscale blip, a
+service restart or a deploy left the panel frozen for good. The web UI now
+reads each stream with `fetch()`, sees every frame arrive, and reconnects on
+its own (backoff 0.5 s up to 5 s) when the stream ends or has been silent for
+6 s. The server resends the last frame every 2 s when there is no new one
+(camera reconfiguring or switched off), so a quiet feed is never mistaken for
+a dead one. A hidden panel or a background tab closes its stream, which also
+keeps clear of Chrome's limit of 6 connections per host: once that is used up,
+new streams and even the page itself just wait. If a panel still will not come
+back, look for other tabs open on the same Pi.
+
 **Video is minutes behind reality** — you're on a build from before the stale-frame fix. The capture loop now discards all but the newest buffered frame. Confirm `dropped` in `/stats` is climbing while `fps` stays steady; that's correct behaviour. See [Architecture](architecture.md#architecture).
 
 **`hailo_platform` not found** — use the system Python (`/usr/bin/python3`), not a venv. If you built HailoRT from source the bindings land in `/usr/lib/aarch64-linux-gnu/python3.*/site-packages`; the script adds that path automatically.
