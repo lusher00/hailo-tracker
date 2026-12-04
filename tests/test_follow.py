@@ -230,6 +230,46 @@ class FollowerTest(unittest.TestCase):
         self.assertNotIn("socket_path", changed)
 
 
+class PushTest(unittest.TestCase):
+    """push=True: a detection sends its command at once; the tick is only a keepalive."""
+    def setUp(self):
+        self.clock = Clock(); self.client = FakeClient()
+        self.f = Follower(cfg(classes=("cat",)), client=self.client, clock=self.clock,
+                          log=lambda m: None, push=True)
+        self.f.poll_link(force=True)
+
+    def test_detection_sends_immediately(self):
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H, captured_at=time.monotonic())
+        self.assertEqual(len(self.client.sent), 1)
+        self.assertGreater(self.client.sent[0]["x"], 0)
+        self.assertIsNotNone(self.f.status()["latency_ms"])
+
+    def test_tick_is_keepalive_only(self):
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        self.f.tick()                                   # same instant: skipped
+        self.assertEqual(len(self.client.sent), 1)
+        self.clock.t += 0.2; self.f.tick()              # quiet for a tick: resend
+        self.assertEqual(len(self.client.sent), 2)
+
+    def test_stale_detections_send_stop(self):
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        self.clock.t += 1.0; self.f.tick()              # past lost_s: hold still
+        self.assertEqual((self.client.sent[-1]["x"], self.client.sent[-1]["y"]), (0.0, 0.0))
+
+    def test_other_camera_and_disabled_send_nothing(self):
+        self.f.update(1, [T(1, box_at(0.9, 0.01))], W, H)
+        self.assertEqual(self.client.sent, [])
+        self.f.apply({"enabled": False}); self.client.sent.clear()
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        self.assertEqual(self.client.sent, [])
+
+    def test_no_bone_no_push(self):
+        self.client.bone = False
+        self.clock.t += 2; self.f.poll_link()
+        self.f.update(0, [T(1, box_at(0.9, 0.01))], W, H)
+        self.assertEqual(self.client.sent, [])
+
+
 class LinkClientTest(unittest.TestCase):
     def test_sends_lines_and_never_blocks_without_server(self):
         with tempfile.TemporaryDirectory() as tmp:

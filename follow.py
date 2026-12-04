@@ -26,6 +26,7 @@ import os
 import socket
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, fields
 
 # "animal" in the class list matches any of these (the COCO animal classes).
@@ -241,12 +242,19 @@ class LinkClient:
         self.retry_s = retry_s
         self.sock = None
         self.next_try = 0.0
+        # Drive commands, keepalives and announcements come from different
+        # threads; interleaved writes would corrupt the line framing.
+        self._lock = threading.Lock()
 
     @property
     def connected(self):
         return self.sock is not None
 
     def send(self, obj):
+        with self._lock:
+            return self._send(obj)
+
+    def _send(self, obj):
         if self.sock is None:
             now = time.monotonic()
             if now < self.next_try:
@@ -296,8 +304,17 @@ class LinkClient:
 
 class Follower:
     def __init__(self, cfg, client=None, clock=time.monotonic, log=print,
-                 link_poll_s=1.0):
+                 link_poll_s=1.0, push=False):
         self.cfg = cfg
+        # push: send the new command the moment a detection produces it,
+        # instead of waiting up to 1/rate_hz for the next tick. The tick then
+        # only re-sends (keepalive) when nothing has gone out for 1/rate_hz.
+        self.push = push
+        self._send_lock = threading.Lock()
+        self.last_sent_at = None    # clock() of the last drive command sent
+        # Capture -> command-sent latency, seconds, for the commands pushed
+        # straight from a detection.
+        self.latency = deque(maxlen=90)
         self.client = client or LinkClient(cfg.socket_path)
         self.clock = clock
         self.log = log
@@ -323,7 +340,16 @@ class Follower:
         self._was_enabled = False
 
     # -- called from the camera render loop, once per processed frame --------
-    def update(self, camera, tracks, frame_w, frame_h):
+    def update(self, camera, tracks, frame_w, frame_h, captured_at=None):
+        """captured_at: time.monotonic() when the frame these tracks came from
+        was read off the camera, for the latency figure. None = unknown."""
+        self._update(camera, tracks, frame_w, frame_h)
+        if self.push and camera == self.cfg.camera and self.cfg.enabled:
+            if self._send_current() and captured_at is not None:
+                with self._lock:
+                    self.latency.append(time.monotonic() - captured_at)
+
+    def _update(self, camera, tracks, frame_w, frame_h):
         cfg = self.cfg
         confirmed = [t for t in tracks if t.confirmed]
         ranked = [(cfg.rank(t.class_name), t) for t in confirmed]
@@ -432,33 +458,55 @@ class Follower:
                 return (0.0, 0.0)           # camera stalled or detection off: hold
             return self.command
 
-    def tick(self):
-        self.poll_link()
-        cmd = self.current()
-        if cmd is None or not self.bone_up:
-            # No Bone session: publish nothing. The Bone is not listening, and a
-            # queue of stale commands must not be waiting when it comes back.
-            self.sending = False
-            return
-        ok = self.client.send({"op": "drive", "x": cmd[0], "y": cmd[1], "ttl_ms": self.cfg.ttl_ms})
-        with self._lock:
-            self.sending = ok and self.cfg.enabled
-            if ok:
-                self.sent += 1
-            else:
-                self.dropped += 1
+    def _send_current(self):
+        """Send what current() says, now. True if a drive command went out."""
+        with self._send_lock:
+            cmd = self.current()
+            if cmd is None or not self.bone_up:
+                # No Bone session: publish nothing. The Bone is not listening, and a
+                # queue of stale commands must not be waiting when it comes back.
+                self.sending = False
+                return False
+            ok = self.client.send({"op": "drive", "x": cmd[0], "y": cmd[1], "ttl_ms": self.cfg.ttl_ms})
+            with self._lock:
+                self.sending = ok and self.cfg.enabled
+                if ok:
+                    self.sent += 1
+                    self.last_sent_at = self.clock()
+                else:
+                    self.dropped += 1
+            return ok
+
+    def tick(self, poll=True):
+        if poll:
+            self.poll_link()
+        if self.push and self.cfg.enabled and self.last_sent_at is not None and \
+                self.clock() - self.last_sent_at < 0.9 / self.cfg.rate_hz:
+            return      # a pushed command went out recently; this is only a keepalive
+        self._send_current()
 
     def _run(self):
         while not self._stop.wait(1.0 / self.cfg.rate_hz):
             try:
-                self.tick()
+                self.tick(poll=False)
             except Exception as e:      # never let the sender thread die
+                self.log(f"[follow] {e}")
+
+    def _run_link(self):
+        # The status query can take up to its 0.3 s timeout. On the sender
+        # thread that held every drive command behind it once a second.
+        while not self._stop.wait(0.1):
+            try:
+                self.poll_link()
+            except Exception as e:
                 self.log(f"[follow] {e}")
 
     def start(self):
         if self._thread is None:
+            self.poll_link(force=True)
             self._thread = threading.Thread(target=self._run, name="follow", daemon=True)
             self._thread.start()
+            threading.Thread(target=self._run_link, name="follow-link", daemon=True).start()
 
     def stop(self):
         self._stop.set()
@@ -550,4 +598,6 @@ class Follower:
                     "target": self.target, "why": self._why(),
                     "command": {"x": self.command[0], "y": self.command[1]},
                     "detection_age_s": age, "sent": self.sent, "dropped": self.dropped,
+                    "latency_ms": (round(sum(self.latency) / len(self.latency) * 1000.0, 1)
+                                   if self.latency else None),
                     "config": self.cfg.public()}

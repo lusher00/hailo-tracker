@@ -255,7 +255,9 @@ PAGE = """<!DOCTYPE html>
       <div class="card">
         <h2>Cameras</h2>
         <table class="ovcams">
-          <thead><tr><th>Camera</th><th class="num">fps</th><th class="num">obj</th>
+          <thead><tr><th>Camera</th>
+                     <th class="ctr" title="run this camera at all; off stops it and frees its CPU">on</th>
+                     <th class="num">fps</th><th class="num">obj</th>
                      <th class="ctr" title="run detection on this camera">detect</th>
                      <th class="ctr" title="draw the lidar scan into this camera's picture">lidar</th></tr></thead>
           <tbody id="ovCams"></tbody>
@@ -841,6 +843,22 @@ function detectBox(i) {
   };
   return cb;
 }
+// Camera on/off. Off stops rpicam-vid and every bit of work for that camera
+// on the Pi; on brings it back. Applied live, remembered across restarts.
+function enabledBox(c) {
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.className = 'cEn';
+  cb.dataset.i = c.index;
+  cb.checked = c.enabled !== false;
+  cb.title = 'run this camera; off stops it and frees its CPU';
+  cb.onchange = () => {
+    c.enabled = cb.checked;
+    pushCamera(c.index, {enabled: cb.checked});
+    document.querySelectorAll('.cEn[data-i="' + c.index + '"]').forEach(o => { o.checked = cb.checked; });
+  };
+  return cb;
+}
 function overlayBox(c) {
   const cb = document.createElement('input');
   cb.type = 'checkbox';
@@ -893,6 +911,7 @@ function renderCamRows() {
     tdName.appendChild(a);
     if (c.sensor) tdName.appendChild(el('span', 'sensor', ' ' + c.sensor));
     tr.appendChild(tdName);
+    const tdE = el('td', 'ctr'); tdE.appendChild(enabledBox(c)); tr.appendChild(tdE);
     const tdF = el('td', 'num', '–'); tdF.id = 'ovFps' + i; tr.appendChild(tdF);
     const tdO = el('td', 'num', '–'); tdO.id = 'ovObj' + i; tr.appendChild(tdO);
     const tdD = el('td', 'ctr'); tdD.appendChild(detectBox(i)); tr.appendChild(tdD);
@@ -926,6 +945,10 @@ function renderCamRows() {
     statCell(grid, 'Tracks', 'csTracks' + i);
     statCell(grid, 'Dropped', 'csDrop' + i);
     st.appendChild(grid);
+    const erow = el('label', 'row');
+    erow.appendChild(el('span', null, 'Camera on'));
+    erow.appendChild(enabledBox(c));
+    st.appendChild(erow);
     const drow = el('label', 'row');
     drow.appendChild(el('span', null, 'Detect'));
     drow.appendChild(detectBox(i));
@@ -1230,12 +1253,16 @@ async function poll() {
     const known = CAMERAS.map(c => c.index + ':' + c.sensor + ':' +
                                    c.width + 'x' + c.height).join(',');
     if (shape !== known) { refreshCameras(); return setTimeout(poll, 2000); }
-    const sig = list.map(c => c.index + ':' + c.sensor + ':' + c.detect).join(',');
+    const sig = list.map(c => c.index + ':' + c.sensor + ':' + c.detect + ':' + c.enabled).join(',');
     if (sig !== camSig) {
       camSig = sig;
       // Same cameras, detection changed elsewhere — resync the checkboxes.
       if (!camsDirty) {
         list.forEach(c => { detect[c.index] = !!c.detect; });
+        list.forEach(c => {
+          const k = CAMERAS.find(x => x.index === c.index);
+          if (k) k.enabled = c.enabled;
+        });
         renderCamRows();
       }
     }
@@ -1248,9 +1275,10 @@ async function poll() {
       const f = document.getElementById('capFps' + c.index);
       if (f) f.textContent = c.fps.toFixed(1);
       const bad = c.healthy ? '' : '#e2534a';
-      setT('ovFps' + c.index, c.healthy ? c.fps.toFixed(1) : 'no signal', bad);
+      const off = c.enabled === false;
+      setT('ovFps' + c.index, off ? 'off' : c.healthy ? c.fps.toFixed(1) : 'no signal', bad);
       setT('ovObj' + c.index, c.detect ? String(c.live_tracks) : '\u2013');
-      setT('csFrame' + c.index, c.healthy ? (c.frame || c.resolution || '\u2013').replace('x', '\u00d7')
+      setT('csFrame' + c.index, off ? 'off' : c.healthy ? (c.frame || c.resolution || '\u2013').replace('x', '\u00d7')
                                           : 'no signal', bad);
       setT('csFps' + c.index, c.fps.toFixed(1));
       setT('csMs' + c.index, c.detect ? c.inference_ms.toFixed(0) : 'off');

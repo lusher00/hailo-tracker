@@ -238,6 +238,7 @@ Two different things happen when you change something:
 |---------|--------|
 | Resolution, framerate, rotation, flips, exposure, image controls, white balance | Staged until you press **Apply**, then that camera's `rpicam-vid` is relaunched — about a second of black. The other camera keeps streaming. |
 | Effect, and the detect checkbox | Applied on the very next frame. No restart. |
+| The **on** checkbox (Overview table and the camera's tab) | Off kills that camera's `rpicam-vid` and stops all its decode, draw and NPU work, so its CPU goes to the others; open video panels show "camN off". On starts it again in about a second. Saved in `cameras.json` (key `enabled`), so it survives a restart. Turning Follow on switches its camera back on. |
 
 `rpicam-vid` reads its settings once at launch and offers no runtime control channel, which is why the first group needs a relaunch. An intentional relaunch is deliberately *not* counted as a capture error and skips the restart backoff, so `capture_errors` in `/stats` still means real camera trouble.
 
@@ -294,8 +295,16 @@ socket (`ROBOT_LINK_SOCKET`).
 
 **Which camera.** The Follow card's Camera dropdown lists each camera with its
 sensor (`cam0 imx477`, `cam1 imx708`). Picking one -- or turning Follow on --
-switches detection on for that camera if it was stream-only. It does not turn
-detection off anywhere else.
+switches detection on for that camera if it was stream-only (and switches the
+camera on if it was off). It does not turn detection off anywhere else.
+
+**When commands go out.** A drive command is sent the moment a detection
+produces it, not on a timer. `FOLLOW_RATE_HZ` (default 10) is only a keepalive:
+if nothing has gone out for that long, the current command is sent again, and
+once detections are older than `FOLLOW_LOST_S` that command is a stop. The
+robot-link status query runs on its own thread so it never delays a command.
+`latency_ms` in `/api/follow` is the average time from a JPEG leaving
+`rpicam-vid` to its drive command being written to robot-linkd.
 
 **The Bone.** Once a second the follower asks robot-linkd for its status. While
 the link is down nothing is sent at all. The Follow card shows:
@@ -521,29 +530,32 @@ cam0 (IMX708)                         cam1 (IMX477)
     ↓ rpicam-vid --camera 0               ↓ rpicam-vid --camera 1
 capture thread: pipe → newest JPEG    capture thread: pipe → newest JPEG
     ↓ (one slot)                          ↓ (one slot)
-render thread: decode → rotate        render thread: decode → rotate
+decode thread: decode → rotate        decode thread: decode → rotate
     │   └─ newest frame ─┐    ┌─ newest frame ─┘   │
-    │                    ↓    ↓                    │
+    │ (one slot)         ↓    ↓          (one slot) │
     │            NPU thread (scheduler.py)         │
     │            pick camera → letterbox → Hailo   │
-    │   ┌─ detections ───┘    └─ detections ───┐   │
-    ↓   ↓                                      ↓   ↓
-parse → ROI → tracker → Follow        parse → ROI → tracker → Follow
-annotate → encode                     annotate → encode
+    │          ┌─ detections ┘    └ detections ─┐  │
+    │          ↓                                ↓  │
+    │  track thread:                 track thread: │
+    │  parse → ROI → tracker         parse → ROI → tracker
+    │  → Follow (sent at once)       → Follow (sent at once)
+    ↓                                              ↓
+draw thread: annotate → encode        draw thread: annotate → encode
     ↓                                     ↓
 FramePublisher ──┬── browser 1        FramePublisher ── browser
                  └── Home Assistant
 ```
 
-Each camera has its own capture thread, render thread, tracker, stats and publisher, so a hiccup on one camera — a restart, a slow encode, a stalled client — cannot drop frames on the other. What they share is the NPU, the event log and the detection settings.
+Each camera has its own capture, decode, track and draw threads, tracker, stats and publisher, so a hiccup on one camera — a restart, a slow encode, a stalled client — cannot drop frames on the other. What they share is the NPU, the event log and the detection settings.
 
 **The capture thread only reads.** It drains `rpicam-vid`'s pipe as fast as data arrives and keeps the newest complete JPEG in a one-frame slot. Decode, inference and drawing happen elsewhere, so the pipe never backs up. (Before this split, decode and inference ran inline in the capture thread. On a detecting camera every inference was time the pipe was not being read; the 64 KB pipe filled, `rpicam-vid` blocked on its write, and frames queued up inside `rpicam-vid` where nothing could discard them. That was the extra latency cam0 had over the stream-only cam1.)
 
-**Video does not wait for the NPU.** The render thread decodes and publishes every frame it gets, drawing the boxes from the most recent inference for that camera, and hands the decoded frame to the NPU thread's slot for that camera. Results come back to the render thread, which runs the tracker, events and Follow update as soon as each one lands. The tracker is only ever updated on a fresh inference — never with the same detections twice — so `TRACK_MAX_MISSES` counts inferences, not video frames.
+**Video does not wait for the NPU, and the NPU does not wait for video.** The decode thread only decodes: each new JPEG goes straight to the NPU's slot for that camera and to the draw thread's slot. The draw thread annotates with the boxes from the most recent inference and encodes for the browser. Results go to the track thread, which runs the tracker and then the Follow update (which sends the drive command) the moment each one lands, then logs events. Until 2026-12-04 one render thread did all three, so a new frame and a finished inference both waited behind the previous frame's JPEG encode, and the camera managed only 15–22 of its 30 fps. The tracker is only ever updated on a fresh inference — never with the same detections twice — so `TRACK_MAX_MISSES` counts inferences, not video frames.
 
 **Latency is bounded, throughput is not.** `rpicam-vid` never stops producing. Every hand-off is a one-frame slot that the newer frame overwrites: capture → render holds the newest JPEG, render → NPU the newest decoded frame. If decode and encode can't keep up with the camera, or the NPU can't keep up with the frames offered to it, the older frame is discarded rather than queued. Falling behind therefore costs you frames, never delay. The alternative (processing every frame in order) means a backlog that grows without limit: at 30fps captured and 20fps processed you accumulate ten frames a second, and after two minutes you're watching twenty-second-old video.
 
-`dropped` in `/stats` counts these. A steady non-zero number is normal and healthy; it means the camera is outrunning the render thread (decode + draw + encode) and you're seeing live video rather than a queue. Frames the NPU skips are not counted here; compare `detect_fps` with `fps` for that. Set `CAM_FRAMERATE` to whatever you actually sustain if you'd rather not waste the encode.
+`dropped` in `/stats` counts these. A steady non-zero number is normal and healthy; it means the camera is outrunning decode, or decode is outrunning draw + encode, and you're seeing live video rather than a queue. Frames the NPU skips are not counted here; compare `detect_fps` with `fps` for that. Set `CAM_FRAMERATE` to whatever you actually sustain if you'd rather not waste the encode.
 
 ## Files
 
@@ -813,6 +825,17 @@ More detail in [INSTALL.md](INSTALL.md) and [SETUP.md](SETUP.md).
 - Tracker overhead is well under 1ms for typical object counts
 
 Where the time goes, in rough order: NPU inference (~30ms, fixed), JPEG decode on the CPU (scales with capture resolution), annotation (scales with object count), JPEG encode (scales with `JPEG_QUALITY`). `/stats` reports `inference_ms` and `encode_ms` separately; whatever's left over between them and your frame time is decode.
+
+**Measuring latency.** `/stats/<n>` has `latency_ms` for each detecting camera, averaged over the last 90 inferences and timed from the moment a JPEG is complete off the `rpicam-vid` pipe:
+
+| Stage | Covers |
+| --- | --- |
+| `to_npu` | decode, plus waiting for the NPU to take the frame (the other camera's inference, the scheduler) |
+| `infer` | letterbox and Hailo inference |
+| `to_track` | NPU done until the tracker and Follow have it |
+| `total` | pipe until tracker and Follow updated |
+
+`/api/follow` adds `latency_ms`, from the pipe to the drive command written to robot-linkd. None of these include the time inside the camera and `rpicam-vid` (exposure, ISP, MJPEG encode, roughly one to two frame times), the USB link to the Bone, or how fast balance_bot turns once it has the command. Switching off a camera you don't need (the **on** box) frees the most CPU and NPU time.
 
 To buy frames back: lower `CAM_WIDTH`/`CAM_HEIGHT` first (decode dominates above 720p), then `JPEG_QUALITY`, then `INFER_EVERY_N` as a last resort — the tracker coasts between inferences, so 2 or 3 is usually invisible for slow-moving subjects.
 

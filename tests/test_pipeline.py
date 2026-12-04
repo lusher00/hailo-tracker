@@ -636,6 +636,40 @@ def main():
               any("_cam1_" in f for f in snaps) and any("_cam0_" in f for f in snaps),
               str(sorted(snaps)[:3]))
 
+        # ---------------- latency + camera on/off ----------------
+        print("\nLatency and camera on/off")
+        _, st0 = get_json("/stats/0")
+        lat = st0.get("latency_ms") or {}
+        check("per-stage latency is reported",
+              set(lat) >= {"to_npu", "infer", "to_track", "total"} and lat.get("total", 0) > 0,
+              str(lat))
+
+        status, body = post_json("/api/config", {"cameras": {"1": {"enabled": False}}})
+        check("camera 1 can be switched off live",
+              status == 200 and "cam1.enabled" in (body or {}).get("changed", []), str(body))
+        time.sleep(3)
+        _, st = get_json("/stats")
+        cams = {c["index"]: c for c in st.get("cameras", [])}
+        check("an off camera reports off and still counts as healthy",
+              cams[1]["enabled"] is False and cams[1]["healthy"] and cams[0]["fps"] > 0,
+              f"cam1={cams[1].get('enabled')} fps0={cams[0]['fps']}")
+        f1 = cams[1]["frames"]
+        time.sleep(1.5)
+        _, st = get_json("/stats")
+        cams = {c["index"]: c for c in st.get("cameras", [])}
+        check("an off camera produces no frames", cams[1]["frames"] == f1,
+              f"{f1} -> {cams[1]['frames']}")
+        status, _ = get_json("/healthz")
+        check("/healthz is ok with a camera off", status == 200)
+
+        status, body = post_json("/api/config", {"cameras": {"1": {"enabled": True}}})
+        time.sleep(4)
+        _, st = get_json("/stats")
+        cams = {c["index"]: c for c in st.get("cameras", [])}
+        check("camera 1 comes back when switched on",
+              cams[1]["enabled"] is True and cams[1]["frames"] > f1,
+              f"{f1} -> {cams[1]['frames']}")
+
         # ---------------- metrics + health ----------------
         print("\nMonitoring endpoints")
         status, metrics, headers = get("/metrics")
