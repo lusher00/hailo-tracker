@@ -66,6 +66,11 @@ The robot it rides on is documented in [balance_bot](https://github.com/lusher00
 - Webhook POST on detection, for Home Assistant / Node-RED / whatever
 - CSV export
 
+**SLAM map**
+
+- A **map** panel beside the cameras and the lidar plot: the live slam_toolbox map, the robot's pose and trail, and the current scan drawn on top in orange so a wall that disagrees with the map stands out. Its **SLAM on/off** button and **reset** are live; wheel to zoom, double-click to fit, **follow** to keep the robot centred. Lidar tab → SLAM has the same switch plus track_mm, max_tilt_deg, lidar_x_mm and Save map. Overview → Lidar shows the SLAM state
+- The map comes from the SLAM bridge in [lds006-lidar-utils](https://github.com/lusher00/lds006-lidar-utils) (`slam/`, port 8082, its own `slam` service), so this page only reads it; `slam` is in the services list for start/stop/restart
+
 **Operations**
 
 - Self-healing capture loop — a camera hiccup restarts the pipeline with backoff instead of freezing the stream

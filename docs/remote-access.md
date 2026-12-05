@@ -20,6 +20,7 @@ balance_bot: [docs/remote-access.md](https://github.com/lusher00/balance_bot/blo
 | Subnet route | advertises `192.168.1.0/24`, approved in the admin console |
 | HUD | `http://<pi-tailscale-ip>:8080/` |
 | Lidar | port 8081 (the HUD finds it on the host it was opened from) |
+| SLAM bridge | port 8082 (same; map panel and Lidar tab → SLAM) |
 
 IP forwarding for the subnet route is set in `/etc/sysctl.d/99-tailscale.conf`.
 

@@ -35,12 +35,13 @@ UNITS = {
     "hailo-tracker": "camera + NPU tracker",
     "robot-linkd": "link to the Bone",
     "lidar": "LDS-006 scanner",
+    "slam": "SLAM bridge + slam_toolbox",
     "ssh": "remote shell",
 }
 
 # ssh is listed so its state is visible; it is deliberately NOT controllable
 # from a web page, since stopping it strands the board.
-CONTROLLABLE = {"hailo-tracker", "robot-linkd", "lidar"}
+CONTROLLABLE = {"hailo-tracker", "robot-linkd", "lidar", "slam"}
 ACTIONS = ("start", "stop", "restart")
 
 _SHOW = ("ActiveState", "SubState", "UnitFileState", "MainPID",

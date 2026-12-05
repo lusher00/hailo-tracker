@@ -228,6 +228,32 @@ they restart independently, and the card says "daemon not reachable on :8081"
 if it is not running rather than taking the tracker down with it. The lidar is
 display-only for now: nothing here changes what the follower sends.
 
+#### SLAM map
+
+The **map** panel (beside the cameras and the lidar plot) and the **SLAM**
+card on the Lidar tab show the live map from slam_toolbox. The SLAM itself
+runs in `lds006-lidar-utils/slam/` as its own `slam` service on port 8082 (a
+bridge: lidar scan + the Bone's wheel encoders into slam_toolbox on ROS 2
+Jazzy), so this page only reads it and says "bridge not reachable on :8082"
+when it is down. Install and settings: that repo's README, **SLAM**.
+
+Everything is live:
+
+| Control | Where | |
+|---|---|---|
+| SLAM on/off | map panel button, SLAM card checkbox | starts/stops slam_toolbox and the Bone connection |
+| reset / Reset map | map panel, SLAM card | new map from where the bot is now |
+| Save map | SLAM card | `~/.local/share/slam/maps/` on the Pi, `.pgm` + `.yaml` (nav2 format) + `.png` |
+| track_mm | SLAM card | wheel separation, for heading from the encoders |
+| max_tilt_deg | SLAM card | scans taken while the bot leans more than this are dropped |
+| lidar_x_mm | SLAM card | scanner ahead of the wheel axle |
+| follow / zoom | map panel | keep the robot centred; wheel zooms, double-click fits |
+
+The map shows unknown as near-black, free space grey, walls bright, with the
+robot's trail in blue, its pose as a green arrow and the live scan in orange
+on top: a wall that does not line up with the map means the pose has slipped.
+The Overview's Lidar card has one SLAM state line.
+
 #### Lidar on the camera picture
 
 Each camera has a `lidar_overlay` checkbox in the Lidar card. Ticked, the

@@ -48,6 +48,7 @@ Each camera has its own capture, decode, track and draw threads, tracker, stats 
 | `scheduler.py` | NPU scheduling across cameras: 50/50 scan, focus on the best-ranked target |
 | `recorder.py` | Records the annotated stream to `.mov` files (Motion-JPEG, no re-encode) |
 | `lidar_overlay.py` | Lidar scan projected into a camera picture, and the poller for the lidar daemon |
+| (in `webui.py`) | SLAM map panel: reads the SLAM bridge on :8082 (`lds006-lidar-utils/slam`) from the browser; the tracker process has no SLAM code |
 | `install.sh` / `uninstall.sh` | systemd service, udev rule, env file |
 | `download_model.sh` | Fetches the `.hef` |
 | `hailo-tracker.env` | Your settings — created by `install.sh`, gitignored |

@@ -16,7 +16,7 @@ shown and deliberately not controllable: stopping it from a web page strands
 the board.
 
 Over ssh, `psvc` (`tools/pisvc.py`) puts every daemon this Pi runs on one screen —
-hailo-tracker, robot-linkd, lidar and sshd — with state, whether it is enabled,
+hailo-tracker, robot-linkd, lidar, slam and sshd — with state, whether it is enabled,
 CPU and memory from the unit's *cgroup* rather than its main PID (so a service
 that forks is charged for its children), and how long it has been up. Keys:
 `r` restart, `s` stop, `S` start, `e`/`d` enable and disable, `l` for the last

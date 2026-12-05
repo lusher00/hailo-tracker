@@ -303,6 +303,7 @@ PAGE = """<!DOCTYPE html>
         <div class="live">
           <div><span class="k">State</span><span id="ovLidState">–</span></div>
           <div><span class="k">Ahead &plusmn;15&deg;</span><span id="ovLidAhead">–</span></div>
+          <div><span class="k">SLAM</span><span id="ovSlam">–</span></div>
         </div>
         <div class="btn-row">
           <button class="lidStartBtn">Start motor</button>
@@ -411,6 +412,35 @@ PAGE = """<!DOCTYPE html>
           raw. Where the scanner sits relative to each camera is on that
           camera's tab (hfov, lidar_yaw, lidar_*_mm, cam_tilt).</div>
       </div>
+      <div class="card">
+        <h2>SLAM</h2>
+        <label class="row"><span>SLAM on</span><input type="checkbox" id="slamOn"></label>
+        <div class="live">
+          <div><span class="k">State</span><span id="slamState">–</span></div>
+          <div><span class="k">Pose</span><span id="slamPose">–</span></div>
+          <div><span class="k">Map</span><span id="slamMap">–</span></div>
+          <div><span class="k">Scans in / tilted out</span><span id="slamScans">–</span></div>
+          <div><span class="k">Bone odometry</span><span id="slamOdom">–</span></div>
+        </div>
+        <label class="row"><span>track_mm</span>
+          <input type="number" id="slamTrack" min="50" max="600" step="1"></label>
+        <label class="row"><span>max_tilt_deg</span>
+          <input type="number" id="slamTilt" min="1" max="30" step="0.5"></label>
+        <label class="row"><span>lidar_x_mm</span>
+          <input type="number" id="slamLidX" min="-300" max="300" step="5"></label>
+        <div class="btn-row">
+          <button id="slamReset">Reset map</button>
+          <button id="slamSave">Save map</button>
+        </div>
+        <div class="hint">slam_toolbox on this Pi, fed by the lidar daemon and the
+          Bone's wheel encoders, through the bridge on port 8082. The switch
+          starts and stops it; Reset starts a new map from where the bot is.
+          track_mm is the distance between the wheels (heading from the
+          encoders); max_tilt_deg drops scans taken while the bot leans harder
+          than that, since a tilted scan sees the floor. lidar_x_mm is how far
+          the scanner sits ahead of the axle. Saved maps go to
+          ~/.local/share/slam/maps on the Pi (.pgm + .yaml, nav2 format).</div>
+      </div>
     </section>
 
     <!-- FOLLOW -->
@@ -515,10 +545,11 @@ function saveHidden() {
   try { localStorage.setItem('ht_hidden', JSON.stringify([...hiddenViews])); } catch (e) {}
 }
 function viewKeys() {
-  return CAMERAS.map(c => 'cam' + c.index).concat(['lidar']);
+  return CAMERAS.map(c => 'cam' + c.index).concat(['lidar', 'map']);
 }
 function viewName(key) {
   if (key === 'lidar') return 'lidar';
+  if (key === 'map') return 'map';
   const c = CAMERAS.find(c => 'cam' + c.index === key);
   return c ? c.name : key;
 }
@@ -658,7 +689,7 @@ function layoutViews() {
   const W = box.clientWidth, H = box.clientHeight;
   if (!W || !H) return;
   const aspects = panels.map(p => {
-    if (p.dataset.view === 'lidar') return 1;
+    if (p.dataset.view === 'lidar' || p.dataset.view === 'map') return 1;
     const c = CAMERAS.find(c => 'cam' + c.index === p.dataset.view);
     return c && c.width && c.height ? c.width / c.height : 4 / 3;
   });
@@ -714,6 +745,7 @@ function layoutViews() {
     if (lidarStage) { lidarStage.style.gridColumn = ''; lidarStage.style.gridRow = ''; }
   }
   requestAnimationFrame(lidRedraw);
+  requestAnimationFrame(mapDraw);
 }
 window.addEventListener('resize', layoutViews);
 document.addEventListener('fullscreenchange', () => setTimeout(layoutViews, 50));
@@ -782,6 +814,7 @@ function renderStages() {
   });
 
   box.appendChild(buildLidarStage());
+  box.appendChild(buildMapStage());
   renderViewBar();
   applyViews();
 }
@@ -824,6 +857,51 @@ function buildLidarStage() {
   cv.addEventListener('mousemove', e => lidHover(e));
   cv.addEventListener('mouseleave', () => { lidMouse = null; lidSet('lpHover', ''); });
   cv.addEventListener('dblclick', () => toggleFull(stage));
+  shot.appendChild(cv);
+  stage.appendChild(cap);
+  stage.appendChild(shot);
+  return stage;
+}
+
+// The SLAM map (slam_toolbox, via the bridge on :8082) as a panel of its own.
+// The SLAM switch here is the live one: it starts and stops slam_toolbox.
+function buildMapStage() {
+  const stage = el('figure', 'stage lidar-stage');
+  stage.id = 'stageMap';
+  stage.dataset.view = 'map';
+  const cap = el('figcaption', 'cap one');
+  const info = el('span', 'info');
+  info.appendChild(el('span', 'who', 'map'));
+  const st = el('span', 'sensor', '–'); st.id = 'mpState'; info.appendChild(st);
+  const ps = el('span', 'val', ''); ps.id = 'mpPose'; info.appendChild(ps);
+  cap.appendChild(info);
+  const btns = el('span', 'btns');
+  const on = el('button', null, 'SLAM off');
+  on.id = 'mpOn';
+  on.title = 'start / stop SLAM (slam_toolbox on the Pi)';
+  on.onclick = () => slamControl({enabled: !(slamLast && slamLast.enabled)});
+  const rst = el('button', null, 'reset');
+  rst.title = 'throw the map away and start a new one from here';
+  rst.onclick = () => slamControl({reset: true});
+  const fol = el('button', null, 'follow');
+  fol.id = 'mpFollow';
+  fol.title = 'keep the robot in the middle (off: fit the whole map)';
+  fol.onclick = () => { mapFollow = !mapFollow; mapScale = null; mapDraw(); };
+  const full = el('button', null, 'full');
+  full.title = 'map full screen (Esc to leave)';
+  full.onclick = () => toggleFull(stage);
+  [on, rst, fol, full].forEach(b => btns.appendChild(b));
+  cap.appendChild(btns);
+  const shot = el('div', 'shot');
+  const cv = document.createElement('canvas');
+  cv.className = 'lidar';
+  cv.id = 'mapCanvas';
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    mapScale = (mapScale || mapFitScale || 50) * (e.deltaY > 0 ? 0.8 : 1.25);
+    mapDraw();
+  }, { passive: false });
+  cv.addEventListener('dblclick', () => { mapScale = null; mapDraw(); });
   shot.appendChild(cv);
   stage.appendChild(cap);
   stage.appendChild(shot);
@@ -1943,6 +2021,160 @@ document.getElementById('lidMax').onchange = e => {
 document.querySelectorAll('.lidStartBtn').forEach(b => b.addEventListener('click', () => lidControl('start')));
 document.querySelectorAll('.lidStopBtn').forEach(b => b.addEventListener('click', () => lidControl('stop')));
 
+// ---------- SLAM map ----------
+// The bridge (lds006-lidar-utils/slam) lives beside the lidar daemon. /status
+// is small and polled twice a second; the map picture is fetched only when
+// its version changes (slam_toolbox republishes about once a second).
+const SLAM_BASE = location.protocol + '//' + location.hostname + ':8082';
+let slamLast = null, slamFailed = 0;
+let mapImg = null, mapImgVer = -1, mapMeta = null;
+let mapScale = null, mapFitScale = null, mapFollow = false;
+
+async function slamControl(body) {
+  try {
+    const r = await fetch(SLAM_BASE + '/control', {method: 'POST',
+      headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    if (j.status) slamShow(j.status);
+    if (j.saved) toast('map saved: ' + j.saved.split('/').pop());
+    else if (body.save) toast('no map to save yet');
+  } catch (e) { toast('SLAM: ' + e.message); }
+}
+
+function slamShow(s) {
+  slamLast = s;
+  const bad = '#e2534a', ok = '#39d98a';
+  const state = !s.enabled ? 'off'
+              : !s.ros_ok ? 'no ROS 2'
+              : !s.running ? 'starting'
+              : !s.map ? 'waiting for map'
+              : 'mapping';
+  const col = !s.enabled ? '' : (s.error || !s.running) ? bad : ok;
+  lidSet('slamState', state + (s.error ? ': ' + s.error : ''), col);
+  lidSet('mpState', state, col);
+  lidSet('ovSlam', state, col);
+  const p = s.pose;
+  const ptxt = p ? p.x.toFixed(2) + ', ' + p.y.toFixed(2) + ' m  ' + p.th_deg.toFixed(0) + '°' : '–';
+  lidSet('slamPose', ptxt);
+  lidSet('mpPose', p ? ptxt : '');
+  lidSet('slamMap', s.map ? (s.map.w * s.map.res).toFixed(1) + ' × ' + (s.map.h * s.map.res).toFixed(1)
+                            + ' m, ' + (s.map_age_s ?? '–') + ' s old' : '–');
+  lidSet('slamScans', s.scan.published + ' / ' + s.scan.skipped_tilt
+                      + (s.scan.error ? '  ' + s.scan.error : ''), s.scan.error ? bad : '');
+  const b = s.bone;
+  lidSet('slamOdom', !s.enabled ? '–' : !b.connected ? 'no Bone: ' + (b.error || b.host)
+         : b.encoders_fresh ? 'ok, pitch ' + (b.pitch_deg ?? 0).toFixed(1) + '°' : 'no encoder data',
+         !s.enabled ? '' : (b.connected && b.encoders_fresh) ? '' : bad);
+  const on = document.getElementById('mpOn');
+  if (on) { on.textContent = s.enabled ? 'SLAM on' : 'SLAM off'; on.classList.toggle('on', s.enabled); }
+  document.getElementById('slamOn').checked = s.enabled;
+  const fol = document.getElementById('mpFollow');
+  if (fol) fol.classList.toggle('on', mapFollow);
+  [['slamTrack', 'track_mm'], ['slamTilt', 'max_tilt_deg'], ['slamLidX', 'lidar_x_mm']].forEach(([id, k]) => {
+    const inp = document.getElementById(id);
+    if (document.activeElement !== inp) inp.value = s.settings[k];
+  });
+  if (s.map && s.map.version !== mapImgVer) {
+    const img = new Image();
+    const ver = s.map.version, meta = s.map;
+    img.onload = () => { mapImg = img; mapImgVer = ver; mapMeta = meta; mapDraw(); };
+    img.src = SLAM_BASE + '/map.png?v=' + ver;
+    mapImgVer = ver;          // do not refetch while this one loads
+  } else if (!s.map) { mapImg = null; mapMeta = null; mapImgVer = -1; }
+  mapDraw();
+}
+
+async function pollSlam() {
+  try {
+    const r = await fetch(SLAM_BASE + '/status', {cache: 'no-store'});
+    slamShow(await r.json());
+    slamFailed = 0;
+  } catch (e) {
+    slamFailed++;
+    slamLast = null;
+    const msg = 'bridge not reachable on :8082';
+    ['slamState', 'mpState', 'ovSlam'].forEach(id => lidSet(id, msg, '#e2534a'));
+    mapDraw();
+  }
+  setTimeout(pollSlam, slamFailed > 2 ? 5000 : 500);
+}
+
+function mapDraw() {
+  const cv = document.getElementById('mapCanvas');
+  if (!cv || cv.closest('.stage.hidden')) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+  if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#080b0e';
+  g.fillRect(0, 0, W, H);
+  const s = slamLast, p = s && s.pose;
+  if (!mapImg || !mapMeta) {
+    g.fillStyle = '#7d8590';
+    g.font = '12px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.fillText(!s ? 'SLAM bridge not reachable' : !s.enabled ? 'SLAM is off — press SLAM off to start'
+               : 'waiting for the first map…', W / 2, H / 2);
+    return;
+  }
+  const m = mapMeta, mw = m.w * m.res, mh = m.h * m.res;
+  // View: fit the whole map, or follow the robot at the current zoom.
+  mapFitScale = Math.min(W / mw, H / mh) * 0.95;
+  const sc = mapScale || mapFitScale;
+  let vx = m.x0 + mw / 2, vy = m.y0 + mh / 2;
+  if (mapFollow && p) { vx = p.x; vy = p.y; }
+  const X = x => W / 2 + (x - vx) * sc, Y = y => H / 2 - (y - vy) * sc;
+  g.imageSmoothingEnabled = false;
+  g.drawImage(mapImg, X(m.x0), Y(m.y0 + mh), mw * sc, mh * sc);
+  // 1 m grid ticks along the edges, for scale.
+  g.strokeStyle = 'rgba(125,133,144,0.15)';
+  g.lineWidth = 1;
+  for (let x = Math.ceil(m.x0); x <= m.x0 + mw; x++) { g.beginPath(); g.moveTo(X(x), Y(m.y0)); g.lineTo(X(x), Y(m.y0 + mh)); g.stroke(); }
+  for (let y = Math.ceil(m.y0); y <= m.y0 + mh; y++) { g.beginPath(); g.moveTo(X(m.x0), Y(y)); g.lineTo(X(m.x0 + mw), Y(y)); g.stroke(); }
+  if (s.trail && s.trail.length > 1) {
+    g.strokeStyle = 'rgba(88,166,255,0.6)';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    s.trail.forEach(([x, y], i) => i ? g.lineTo(X(x), Y(y)) : g.moveTo(X(x), Y(y)));
+    g.stroke();
+  }
+  if (p) {
+    const th = p.th_deg * Math.PI / 180;
+    // Live scan on top, so a wall that does not line up with the map shows.
+    if (lidLast && lidLast.dist) {
+      g.fillStyle = 'rgba(255,120,60,0.85)';
+      lidLast.dist.forEach((d, a) => {
+        if (!(d > 120)) return;
+        const r = d / 1000, ang = th - a * Math.PI / 180;    // daemon angles run clockwise
+        g.fillRect(X(p.x + r * Math.cos(ang)) - 1, Y(p.y + r * Math.sin(ang)) - 1, 2, 2);
+      });
+    }
+    const x = X(p.x), y = Y(p.y), L = 12;
+    g.fillStyle = '#39d98a';
+    g.beginPath();
+    g.moveTo(x + L * Math.cos(th), y - L * Math.sin(th));
+    g.lineTo(x + 0.6 * L * Math.cos(th + 2.5), y - 0.6 * L * Math.sin(th + 2.5));
+    g.lineTo(x + 0.6 * L * Math.cos(th - 2.5), y - 0.6 * L * Math.sin(th - 2.5));
+    g.closePath();
+    g.fill();
+  }
+}
+
+document.getElementById('slamOn').onchange = e => slamControl({enabled: e.target.checked});
+document.getElementById('slamReset').onclick = () => slamControl({reset: true});
+document.getElementById('slamSave').onclick = () => slamControl({save: true});
+[['slamTrack', 'track_mm'], ['slamTilt', 'max_tilt_deg'], ['slamLidX', 'lidar_x_mm']].forEach(([id, k]) => {
+  document.getElementById(id).onchange = e => {
+    const v = parseFloat(e.target.value);
+    if (!isFinite(v)) { toast(k + ': not a number'); return; }
+    slamControl({[k]: v});
+  };
+});
+
 // ---------- init ----------
 (async () => {
   try {
@@ -1965,6 +2197,7 @@ document.querySelectorAll('.lidStopBtn').forEach(b => b.addEventListener('click'
   poll();
   pollFollow();
   pollLidar();
+  pollSlam();
   pollRecord();
   pollRecordings();
 })();
